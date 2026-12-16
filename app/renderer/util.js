@@ -58,8 +58,10 @@ function avatarColor(seed) {
 
 // ---------- Notificaciones ----------
 
+const TOAST_ICONS = { info: 'info', success: 'check-circle', error: 'x-circle', warn: 'alert' }
+
 function toast(message, type = 'info', ms = 4500) {
-    const el = h(`div.toast.${type}`, {}, h('div.toast-msg', { text: message }))
+    const el = h(`div.toast.${type}`, {}, h('span.toast-ico', { html: iconSvg(TOAST_ICONS[type] || 'info', 18) }), h('div.toast-msg', { text: message }))
     el.addEventListener('click', () => el.remove())
     $('#toasts').append(el)
     if (ms) setTimeout(() => el.remove(), ms)
@@ -101,6 +103,7 @@ function form({ title, message, fields = [], ok = 'Aceptar', danger = false, wid
         const collect = () => {
             const out = {}
             for (const f of fields) {
+                if (f.type === 'section' || f.type === 'note') continue
                 const el = inputs[f.name]
                 if (f.type === 'checkbox') out[f.name] = el.checked
                 else if (f.type === 'radio') out[f.name] = (el.querySelector('input:checked') || {}).value
@@ -122,6 +125,8 @@ function form({ title, message, fields = [], ok = 'Aceptar', danger = false, wid
         const body = h('div.modal-body')
         if (message) body.append(h('p.modal-message', { text: message }))
         for (const f of fields) {
+            if (f.type === 'section') { body.append(h('div.form-section', { text: f.label })); continue }
+            if (f.type === 'note') { body.append(h('p.hint', { text: f.label })); continue }
             let control
             if (f.type === 'textarea') {
                 control = h('textarea', { rows: f.rows || 4, placeholder: f.placeholder || '', spellcheck: false })
@@ -148,7 +153,7 @@ function form({ title, message, fields = [], ok = 'Aceptar', danger = false, wid
             } else if (f.type === 'folder') {
                 const pick = h('button.secondary', {
                     type: 'button',
-                    text: 'Elegir…',
+                    html: `${iconSvg('folder', 14)} Elegir…`,
                     onclick: async () => {
                         const dir = await gitwise.call('app:pick-folder', { title: f.label })
                         if (dir) control.value = dir
@@ -163,7 +168,7 @@ function form({ title, message, fields = [], ok = 'Aceptar', danger = false, wid
         const overlay = h('div.modal-overlay', {
             onmousedown: (e) => { if (e.target === overlay) close(null) },
         }, h('div.modal', { style: width ? { width: `${width}px` } : null },
-            h('div.modal-title', { text: title }),
+            h('div.modal-title', {}, h('span', { text: title }), h('button.icon-btn', { title: 'Cerrar', html: iconSvg('x', 16), onclick: () => close(null) })),
             body,
             h('div.modal-actions', {},
                 h('button.secondary', { text: 'Cancelar', onclick: () => close(null) }),

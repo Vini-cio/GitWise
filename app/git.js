@@ -7,8 +7,21 @@ const path = require('node:path')
 const SEP = '\x1f' // separador de campos
 const REC = '\x1e' // separador de registros
 
+// Las apps lanzadas desde el Finder/Dock en macOS heredan un PATH mínimo
+// (/usr/bin:/bin...), sin Homebrew. Añadimos las rutas habituales para encontrar git y gh.
+function augmentedPath() {
+    const sep = process.platform === 'win32' ? ';' : ':'
+    const extra = process.platform === 'win32'
+        ? []
+        : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/snap/bin', `${process.env.HOME}/.local/bin`]
+    const parts = (process.env.PATH || '').split(sep).filter(Boolean)
+    for (const e of extra) if (!parts.includes(e)) parts.push(e)
+    return parts.join(sep)
+}
+
 const baseEnv = {
     ...process.env,
+    PATH: augmentedPath(),
     GIT_TERMINAL_PROMPT: '0', // si faltan credenciales, falla en vez de quedarse colgado
     GIT_OPTIONAL_LOCKS: '0',
     LC_ALL: 'C',
@@ -24,13 +37,15 @@ class GitError extends Error {
     }
 }
 
-function run(cwd, args, { input, okCodes = [0], maxBuffer = 256 * 1024 * 1024 } = {}) {
+function run(cwd, args, { input, okCodes = [0], maxBuffer = 256 * 1024 * 1024, env, bin = 'git' } = {}) {
     return new Promise((resolve, reject) => {
-        const child = execFile('git', args, { cwd, env: baseEnv, maxBuffer, encoding: 'utf8' }, (err, stdout, stderr) => {
+        const opts = { cwd, env: env ? { ...baseEnv, ...env } : baseEnv, maxBuffer, encoding: 'utf8' }
+        const child = execFile(bin, args, opts, (err, stdout, stderr) => {
             const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0
             if (err && !okCodes.includes(code)) {
                 const msg = (stderr || stdout || err.message || '').trim()
-                return reject(new GitError(msg || `git ${args[0]} falló`, { code, stdout, stderr, args }))
+                if (err.code === 'ENOENT') return reject(new GitError(`No se encontró "${bin}" en el sistema.`, { code: 'ENOENT', args }))
+                return reject(new GitError(msg || `${bin} ${args[0]} falló`, { code, stdout, stderr, args }))
             }
             resolve({ stdout, stderr, code })
         })
@@ -542,6 +557,192 @@ async function flowFinish(repo, { branch, deleteBranch: del = true, tag }) {
     return { done: true, type, targets }
 }
 
+// ---------- Historial y blame de un archivo ----------
+
+async function fileLog(repo, file, { limit = 300 } = {}) {
+    const fmt = ['%H', '%P', '%an', '%ae', '%at', '%s'].join(SEP)
+    const { stdout } = await run(repo, ['log', '--follow', `--max-count=${limit}`, '--name-status', `--format=${REC}${fmt}`, '--', file])
+    const out = []
+    for (const rec of stdout.split(REC)) {
+        if (!rec.trim()) continue
+        const [head, ...rest] = rec.split('\n')
+        const [hash, parents, author, email, time, subject] = head.split(SEP)
+        // La línea de name-status nos dice cómo se llamaba el archivo en ese commit.
+        let pathAt = file
+        let orig = null
+        let code = 'M'
+        const ns = rest.find((l) => l.trim())
+        if (ns) {
+            const cols = ns.split('\t')
+            code = cols[0][0]
+            if (code === 'R' || code === 'C') { orig = cols[1]; pathAt = cols[2] } else pathAt = cols[1]
+        }
+        out.push({ hash, parents: parents ? parents.split(' ') : [], author, email, time: +time, subject, path: pathAt, orig, code })
+    }
+    return out
+}
+
+async function blame(repo, file, rev) {
+    const args = ['blame', '--porcelain']
+    if (rev) args.push(rev)
+    args.push('--', file)
+    const { stdout } = await run(repo, args)
+    const commits = {}
+    const lines = []
+    const rows = stdout.split('\n')
+    let cur = null
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]
+        const m = /^([0-9a-f]{40}) (\d+) (\d+)/.exec(row)
+        if (m) {
+            cur = m[1]
+            if (!commits[cur]) commits[cur] = { hash: cur }
+            continue
+        }
+        if (row.startsWith('\t')) {
+            lines.push({ hash: cur, text: row.slice(1) })
+            continue
+        }
+        const sp = row.indexOf(' ')
+        const key = sp === -1 ? row : row.slice(0, sp)
+        const val = sp === -1 ? '' : row.slice(sp + 1)
+        if (!cur) continue
+        if (key === 'author') commits[cur].author = val
+        else if (key === 'author-mail') commits[cur].email = val.replace(/[<>]/g, '')
+        else if (key === 'author-time') commits[cur].time = +val
+        else if (key === 'summary') commits[cur].subject = val
+    }
+    return { commits, lines }
+}
+
+// ---------- Rebase interactivo ----------
+
+// Commits que entrarían en un rebase interactivo desde `fromHash` (incluido) hasta HEAD.
+async function rebaseCommits(repo, fromHash) {
+    const anc = await run(repo, ['merge-base', '--is-ancestor', fromHash, 'HEAD'], { okCodes: [0, 1] })
+    if (anc.code !== 0) throw new Error('Ese commit no forma parte de la rama actual.')
+    const { stdout: parentsOut } = await run(repo, ['rev-list', '--parents', '-n', '1', fromHash])
+    const isRoot = parentsOut.trim().split(' ').length === 1
+    const fmt = ['%H', '%an', '%at', '%s'].join(SEP)
+    const range = isRoot ? ['HEAD'] : [`${fromHash}^..HEAD`]
+    // Igual que el todo por defecto de git: sin commits de merge (se aplanan), en orden topológico.
+    const { stdout } = await run(repo, ['log', '--reverse', '--no-merges', '--topo-order', `--format=${fmt}`, ...range])
+    const commits = stdout.split('\n').filter(Boolean).map((l) => {
+        const [hash, author, time, subject] = l.split(SEP)
+        return { hash, author, time: +time, subject }
+    })
+    const merges = await run(repo, ['rev-list', '--merges', '--count', ...range])
+    return { isRoot, commits, hasMerges: +merges.stdout.trim() > 0 }
+}
+
+// todo: [{ action: pick|reword|squash|fixup|drop, hash, message? }] del más antiguo al más nuevo.
+async function interactiveRebase(repo, { fromHash, isRoot, todo }) {
+    const os = require('node:os')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitwise-rebase-'))
+    const lines = []
+    let n = 0
+    for (const t of todo) {
+        if (t.action === 'drop') { lines.push(`drop ${t.hash}`); continue }
+        if (t.action === 'reword') {
+            // En vez de abrir un editor, el mensaje nuevo se aplica con un exec tras el pick.
+            const msgFile = path.join(dir, `msg-${n++}.txt`)
+            await fs.writeFile(msgFile, t.message || '', 'utf8')
+            lines.push(`pick ${t.hash}`)
+            lines.push(`exec git commit --amend --allow-empty --no-verify -F "${msgFile.replace(/\\/g, '/')}"`)
+            continue
+        }
+        lines.push(`${t.action} ${t.hash}`)
+    }
+    const todoFile = path.join(dir, 'todo.txt')
+    await fs.writeFile(todoFile, lines.join('\n') + '\n', 'utf8')
+    const env = {
+        // git ejecuta esto con sh (también en Windows con Git for Windows) y añade la ruta del todo.
+        GIT_SEQUENCE_EDITOR: `cp "${todoFile.replace(/\\/g, '/')}"`,
+        GIT_EDITOR: 'true', // en squash se acepta el mensaje combinado por defecto
+    }
+    const args = ['rebase', '-i', '--autostash']
+    args.push(isRoot ? '--root' : `${fromHash}^`)
+    // Si se detiene por conflictos, los mensajes de reword pendientes siguen haciendo falta
+    // al continuar: solo limpiamos la carpeta temporal cuando el rebase termina bien.
+    const result = await run(repo, args, { env })
+    fs.rm(dir, { recursive: true, force: true }).catch(() => {})
+    return result
+}
+
+// ---------- Deshacer / rehacer ----------
+
+async function resetKeep(repo, hash) {
+    return run(repo, ['reset', '--keep', hash])
+}
+async function resetSoft(repo, hash) {
+    if (!hash) return run(repo, ['update-ref', '-d', 'HEAD']) // deshacer el primer commit
+    return run(repo, ['reset', '--soft', hash])
+}
+const branchAt = (repo, name, hash) => run(repo, ['branch', name, hash])
+const forceDeleteBranch = (repo, name) => run(repo, ['branch', '-D', name])
+
+// ---------- Submódulos ----------
+
+async function submodules(repo) {
+    const { stdout } = await run(repo, ['submodule', 'status'], { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
+    return stdout.split('\n').filter(Boolean).map((l) => {
+        const m = /^([ +\-U])([0-9a-f]+) (\S+)(?: \((.*)\))?/.exec(l)
+        if (!m) return null
+        const state = { ' ': 'ok', '+': 'modified', '-': 'uninitialized', U: 'conflict' }[m[1]]
+        return { path: m[3], hash: m[2], state, describe: m[4] || '', fullPath: path.join(repo, m[3]) }
+    }).filter(Boolean)
+}
+const submoduleUpdate = (repo, onProgress) => runStreaming(repo, ['submodule', 'update', '--init', '--recursive', '--progress'], onProgress)
+
+// ---------- Configuración / perfil ----------
+
+async function getProfile(repo) {
+    const get = async (scope, key) => {
+        const args = ['config']
+        if (scope) args.push(`--${scope}`)
+        args.push('--get', key)
+        const r = await run(repo || process.cwd(), args, { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
+        return r.stdout.trim()
+    }
+    return {
+        globalName: await get('global', 'user.name'),
+        globalEmail: await get('global', 'user.email'),
+        localName: repo ? await get('local', 'user.name') : '',
+        localEmail: repo ? await get('local', 'user.email') : '',
+    }
+}
+async function setProfile(repo, { scope, name, email }) {
+    const cwd = scope === 'local' ? repo : (repo || process.cwd())
+    const set = (key, val) => val
+        ? run(cwd, ['config', `--${scope}`, key, val])
+        : run(cwd, ['config', `--${scope}`, '--unset', key], { okCodes: [0, 5] })
+    await set('user.name', name)
+    await set('user.email', email)
+}
+
+// ---------- GitHub (a través de la CLI gh, si está instalada) ----------
+
+async function ghAvailable(repo) {
+    try {
+        await run(repo, ['--version'], { bin: 'gh' })
+    } catch {
+        return { installed: false }
+    }
+    const rem = await remotes(repo)
+    const gh = rem.find((r) => /github\.com[:/]/.test(r.url))
+    if (!gh) return { installed: true, github: false }
+    const auth = await run(repo, ['auth', 'status'], { bin: 'gh', okCodes: [0, 1] })
+    return { installed: true, github: true, authed: auth.code === 0 }
+}
+async function ghPrList(repo) {
+    const { stdout } = await run(repo, ['pr', 'list', '--limit', '50', '--json',
+        'number,title,headRefName,baseRefName,author,isDraft,url,updatedAt,reviewDecision'], { bin: 'gh' })
+    return JSON.parse(stdout || '[]')
+}
+const ghPrCheckout = (repo, number) => run(repo, ['pr', 'checkout', String(number)], { bin: 'gh' })
+const ghPrCreateWeb = (repo) => run(repo, ['pr', 'create', '--web'], { bin: 'gh' })
+const ghRepoView = (repo) => run(repo, ['repo', 'view', '--web'], { bin: 'gh' })
+
 module.exports = {
     GitError, run, version, repoRoot, snapshot, status, refs, log, stashes, remotes, headInfo,
     commitDetails, diffFile, stage, stageAll, unstage, unstageAll, discard, applyPatch, lastCommitMessage, commit,
@@ -549,4 +750,6 @@ module.exports = {
     merge, rebase, abortOp, continueOp, cherryPick, revert, reset, createTag, deleteTag,
     stashSave, stashApply, stashPop, stashDrop, fetchAll, pull, push, addRemote, clone, init,
     conflictInfo, resolveWithContent, resolveWithSide, flowConfig, flowInit, flowStart, flowFinish,
+    fileLog, blame, rebaseCommits, interactiveRebase, resetKeep, resetSoft, branchAt, forceDeleteBranch,
+    submodules, submoduleUpdate, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
 }
