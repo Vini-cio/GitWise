@@ -13,16 +13,14 @@ module.exports = {
     },
     {
       name: '@electron-forge/maker-zip',
-      platforms: ['darwin'],
+      platforms: ['darwin', 'linux'],
     },
     {
       name: '@electron-forge/maker-deb',
       config: {},
     },
-    {
-      name: '@electron-forge/maker-rpm',
-      config: {},
-    },
+    // El maker de RPM (electron-installer-redhat) no es compatible con rpmbuild >= 4.19
+    // (Ubuntu 24.04 / Fedora recientes). En Linux se distribuyen .deb y .zip portable.
   ],
   plugins: [
     {

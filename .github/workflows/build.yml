@@ -24,7 +24,7 @@ jobs:
 
       - name: Dependencias de empaquetado (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot dpkg
+        run: sudo apt-get update && sudo apt-get install -y fakeroot dpkg
 
       - run: npm ci
 
