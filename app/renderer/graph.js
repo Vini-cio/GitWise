@@ -1,7 +1,7 @@
 /* Cálculo de carriles y dibujo del gráfico de commits. */
 
-const ROW_H = 30
-const LANE_W = 16
+const ROW_H = 34
+const LANE_W = 18
 const GRAPH_PAD = 12
 const LANE_COLORS = [
     '#16b5f2', '#f2a516', '#a362f5', '#3dd68c', '#f25a7a', '#f2e016',
@@ -94,12 +94,12 @@ function renderGraphSvg(commits, layout, { selected, headHash } = {}) {
         const x = laneX(r.col)
         const color = laneColor(r.col)
         if (c.wip) {
-            nodes.push(`<circle cx="${x}" cy="${y1}" r="6" fill="#1b1e24" stroke="${color}" stroke-width="2" stroke-dasharray="3 2"/>`)
+            nodes.push(`<circle class="node-bg" cx="${x}" cy="${y1}" r="6" stroke="${color}" stroke-width="2" stroke-dasharray="3 2"/>`)
         } else if (c.parents.length > 1) {
             nodes.push(`<circle cx="${x}" cy="${y1}" r="4" fill="${color}"/>`)
         } else {
             const isHead = c.hash === headHash
-            nodes.push(`<circle cx="${x}" cy="${y1}" r="${isHead ? 7 : 6}" fill="${color}" stroke="${isHead ? '#fff' : '#1b1e24'}" stroke-width="2"/>`)
+            nodes.push(`<circle class="${isHead ? 'node-head' : 'node-ring'}" cx="${x}" cy="${y1}" r="${isHead ? 7 : 6}" fill="${color}" stroke-width="2"/>`)
         }
         if (c.hash === selected) {
             nodes.push(`<circle cx="${x}" cy="${y1}" r="10" fill="none" stroke="${color}" stroke-opacity=".5" stroke-width="2"/>`)

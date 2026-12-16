@@ -14,11 +14,21 @@ Cliente git visual, libre y gratuito, inspirado en GitKraken. Sirve para gestion
 - **Stash**: guardar (con archivos nuevos), aplicar, pop, borrar y ver su contenido.
 - **Resolver conflictos**: editor visual con la rama actual (A), la entrante (B) y el resultado editable. También se puede quedarse con un lado entero. Detecta merge, rebase, cherry-pick o revert en curso y ofrece continuar o abortar.
 - **Git Flow** (sin necesitar la extensión): inicializar, iniciar y finalizar `feature/`, `release/` y `hotfix/`.
+- **Deshacer / rehacer** (⌘Z / ⇧⌘Z): commits, amend, checkout, crear/borrar/renombrar ramas y tags, merge, cherry-pick, revert, reset, pull y rebase.
+- **Rebase interactivo** visual: reordenar arrastrando y elegir pick, reword, squash, fixup o drop.
+- **Historial y blame** de cualquier archivo, siguiendo renombrados.
+- **Búsqueda de commits** (⌘F) por mensaje, autor o SHA.
+- **Pestañas** con varios repositorios abiertos; se restauran al volver a abrir la app.
+- **Paleta de comandos** (⌘K / Ctrl+K) con todas las acciones, ramas y repos recientes.
+- **Pull requests de GitHub** mediante [GitHub CLI](https://cli.github.com/) (`gh`): listar, checkout, abrir y crear.
+- **Submódulos**: ver su estado, inicializarlos/actualizarlos y abrirlos como repositorio.
+- **Perfil de git** (nombre y email, global o por repositorio), **fetch automático** y **tema claro/oscuro**.
 
 ## Requisitos
 
 - [Git](https://git-scm.com/) instalado y en el `PATH`.
-- Node.js 18 o superior.
+- Node.js 22.12 o superior.
+- Opcional: [GitHub CLI](https://cli.github.com/) con sesión iniciada (`gh auth login`) para ver y crear pull requests.
 
 ## Desarrollo
 
@@ -38,6 +48,7 @@ app/
   git.js           envoltorio de git (execFile, sin shell)
   preload.js       puente seguro (contextIsolation) hacia la interfaz
   views/index.html
-  renderer/        interfaz: app.js, graph.js, diff.js, conflict.js, util.js
+  renderer/        interfaz: app.js, graph.js, diff.js, conflict.js, history.js,
+                   rebase.js, palette.js, undo.js, settings.js, icons.js, util.js
   styles.css
 ```

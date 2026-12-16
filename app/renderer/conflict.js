@@ -53,8 +53,8 @@ function openConflictResolver(container, { repo, file, info, onDone, onClose }) 
         h('div.cv-actions', {},
             h('button.secondary', { text: 'Usar todo de la rama actual (ours)', onclick: () => takeSide('ours') }),
             h('button.secondary', { text: 'Usar todo de la rama entrante (theirs)', onclick: () => takeSide('theirs') }),
-            h('button.primary', { text: 'Guardar y marcar resuelto', onclick: save, disabled: !conflicts.length && info.working === null }),
-            h('button.icon', { text: '✕', title: 'Cerrar', onclick: onClose })))
+            h('button.primary', { html: `${iconSvg('check', 14)} Guardar y marcar resuelto`, onclick: save, disabled: !conflicts.length && info.working === null }),
+            h('button.icon-btn', { html: iconSvg('x', 16), title: 'Cerrar (Esc)', onclick: onClose })))
     container.append(header)
 
     async function takeSide(side) {
@@ -112,7 +112,7 @@ function openConflictResolver(container, { repo, file, info, onDone, onClose }) 
                 title: 'Clic para incluir/quitar este bloque en el resultado',
             })
             block.append(h('div.cv-block-head', {},
-                h('span.cv-check', { text: chosen ? '☑' : '☐' }),
+                h('span.cv-check', { html: iconSvg(chosen ? 'check-circle' : 'plus', 14) }),
                 h('span', { text: `Conflicto ${idx + 1} · ${sideLabel(seg, side)}` }),
                 chosen && picks[idx].length > 1 ? h('span.cv-order', { text: `#${order + 1}` }) : null))
             const lines = seg[side]

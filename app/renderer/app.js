@@ -10,35 +10,104 @@ const S = {
     layout: null,
     selected: WIP,
     details: null, // detalles del commit seleccionado
-    center: 'graph', // graph | diff | conflict
-    diff: null, // { kind, file, ... } del diff abierto
+    center: 'graph', // graph | diff | history | conflict
+    diff: null,
     diffMode: localStorage.getItem('diffMode') || 'inline',
     filter: '',
+    search: '',
+    limit: Prefs.get('limit', 1500),
     collapsed: JSON.parse(localStorage.getItem('collapsed') || '{}'),
-    commitDraft: { summary: '', body: '', amend: false },
+    drafts: new Map(), // repo -> { summary, body, amend }
+    selection: new Map(), // repo -> commit seleccionado
+    gh: null, // estado de GitHub CLI para el repo
+    prs: null,
+    submodules: [],
     refreshing: false,
 }
 
 const call = (ch, ...a) => gitwise.call(ch, ...a)
 const short = (hash) => (hash || '').slice(0, 7)
 const currentBranch = () => S.snap && S.snap.head.branch
+const isMac = gitwise.platform === 'darwin'
+const MOD = isMac ? '⌘' : 'Ctrl+'
+
+function draft() {
+    if (!S.drafts.has(S.repo)) S.drafts.set(S.repo, { summary: '', body: '', amend: false })
+    return S.drafts.get(S.repo)
+}
+
+// ======================================================================
+// Pestañas
+// ======================================================================
+
+const Tabs = {
+    list: JSON.parse(localStorage.getItem('tabs') || '[]'),
+    save() {
+        localStorage.setItem('tabs', JSON.stringify(this.list))
+        localStorage.setItem('activeTab', S.repo || '')
+    },
+}
+
+function renderTabs() {
+    const box = $('#tabs')
+    box.innerHTML = ''
+    $('#home-tab').classList.toggle('active', !S.repo)
+    for (const repo of Tabs.list) {
+        const name = repo.split(/[\\/]/).pop()
+        const tab = h(`div.tab${repo === S.repo ? '.active' : ''}`, {
+            title: repo,
+            onclick: () => { if (repo !== S.repo) openRepo(repo) },
+            onauxclick: (e) => { if (e.button === 1) closeTab(repo) },
+        },
+        h('span.tab-ico', { html: iconSvg('branch', 13) }),
+        h('span.tab-name', { text: name }),
+        h('button.tab-close', { html: iconSvg('x', 12), title: 'Cerrar pestaña', onclick: (e) => { e.stopPropagation(); closeTab(repo) } }))
+        box.append(tab)
+    }
+}
+
+function closeTab(repo) {
+    const idx = Tabs.list.indexOf(repo)
+    if (idx === -1) return
+    Tabs.list.splice(idx, 1)
+    Tabs.save()
+    if (repo === S.repo) {
+        const next = Tabs.list[idx] || Tabs.list[idx - 1]
+        if (next) openRepo(next)
+        else showWelcome()
+    } else {
+        renderTabs()
+    }
+}
 
 // ======================================================================
 // Bienvenida
 // ======================================================================
 
 async function showWelcome() {
+    if (S.repo) S.selection.set(S.repo, S.selected)
     S.repo = null
     S.snap = null
     document.title = 'GitWise'
     $('#repo').classList.add('hidden')
     $('#welcome').classList.remove('hidden')
+    Tabs.save()
+    renderTabs()
+    renderRecent()
+}
+
+async function renderRecent() {
     const list = $('#recent-list')
+    const q = $('#recent-filter').value.trim().toLowerCase()
+    const recent = (await call('app:recent')).filter((r) => !q || r.toLowerCase().includes(q))
     list.innerHTML = ''
-    const recent = await call('app:recent')
-    if (!recent.length) list.append(h('li.muted', { text: 'Todavía no has abierto ningún repositorio.' }))
+    if (!recent.length) {
+        list.append(h('li.recent-empty', {}, h('span', { html: iconSvg('sparkles', 18) }),
+            h('span', { text: q ? 'Ningún repositorio coincide.' : 'Abre o clona tu primer repositorio para empezar.' })))
+    }
     for (const r of recent) {
-        const name = r.split(/[\\/]/).pop()
+        const parts = r.split(/[\\/]/)
+        const name = parts.pop()
         list.append(h('li', {
             onclick: () => openRepo(r),
             oncontextmenu: async (e) => {
@@ -46,9 +115,12 @@ async function showWelcome() {
                 const id = await contextMenu([{ id: 'open', label: 'Abrir' }, { id: 'reveal', label: 'Mostrar carpeta' }, { type: 'separator' }, { id: 'remove', label: 'Quitar de recientes' }])
                 if (id === 'open') openRepo(r)
                 if (id === 'reveal') call('app:reveal', r)
-                if (id === 'remove') { await call('app:remove-recent', r); showWelcome() }
+                if (id === 'remove') { await call('app:remove-recent', r); renderRecent() }
             },
-        }, h('span.recent-ico', { text: '⑂' }), h('div', {}, h('b', { text: name }), h('small', { text: r }))))
+        },
+        h('span.recent-ico', { html: iconSvg('folder', 18) }),
+        h('div.recent-text', {}, h('b', { text: name }), h('small', { text: parts.join('/') })),
+        h('span.recent-go', { html: iconSvg('chevron-right', 16) })))
     }
 }
 
@@ -56,17 +128,51 @@ async function openRepo(dir) {
     const done = busy('Abriendo repositorio…')
     try {
         const root = await call('repo:open', dir)
+        if (S.repo) S.selection.set(S.repo, S.selected)
+        const changed = root !== S.repo
         S.repo = root
-        S.selected = WIP
+        S.selected = S.selection.get(root) || WIP
         S.center = 'graph'
         S.diff = null
-        S.commitDraft = { summary: '', body: '', amend: false }
+        S.search = ''
+        $('#commit-search').value = ''
+        S.limit = Prefs.get('limit', 1500)
+        if (!Tabs.list.includes(root)) Tabs.list.push(root)
+        Tabs.save()
+        renderTabs()
         $('#welcome').classList.add('hidden')
         $('#repo').classList.remove('hidden')
+        showCenter('graph')
+        if (changed) {
+            S.gh = null
+            S.prs = null
+            S.submodules = []
+        }
         await refresh()
+        updateUndoButtons()
+        loadProfile()
+        if (changed) loadExtras()
     } catch (e) {
         toastError(e)
+        // Si era una pestaña guardada que ya no existe, la quitamos.
+        if (Tabs.list.includes(dir)) { Tabs.list = Tabs.list.filter((t) => t !== dir); Tabs.save(); renderTabs() }
     } finally { done() }
+}
+
+// Datos secundarios que no deben retrasar la apertura: submódulos y PRs.
+async function loadExtras() {
+    const repo = S.repo
+    try {
+        const subs = await call('repo:submodules', repo)
+        if (repo !== S.repo) return
+        S.submodules = subs
+    } catch { S.submodules = [] }
+    try {
+        S.gh = await call('repo:gh-status', repo)
+        if (repo !== S.repo) return
+        if (S.gh.github && S.gh.authed) S.prs = await call('repo:gh-prs', repo)
+    } catch { S.prs = null }
+    if (repo === S.repo) renderSidebar()
 }
 
 async function chooseAndOpen() {
@@ -78,8 +184,9 @@ async function cloneDialog() {
     const v = await form({
         title: 'Clonar repositorio',
         fields: [
-            { name: 'url', label: 'URL del repositorio', placeholder: 'https://github.com/usuario/repo.git  o  git@github.com:usuario/repo.git', required: true },
+            { name: 'url', label: 'URL del repositorio', placeholder: 'https://github.com/usuario/repo.git', required: true },
             { name: 'parent', label: 'Carpeta donde clonarlo', type: 'folder', required: true, value: localStorage.getItem('cloneParent') || '' },
+            { type: 'note', label: 'Para repos privados, git usará tus credenciales guardadas o tu clave SSH.' },
         ],
         ok: 'Clonar',
         width: 560,
@@ -123,8 +230,10 @@ async function initDialog() {
 async function refresh({ quiet = false } = {}) {
     if (!S.repo || S.refreshing) return
     S.refreshing = true
+    const repo = S.repo
     try {
-        const snap = await call('repo:snapshot', S.repo, {})
+        const snap = await call('repo:snapshot', repo, { limit: S.limit })
+        if (repo !== S.repo) return
         S.snap = snap
         const st = snap.status
         const changes = st.staged.length + st.unstaged.length + st.conflicted.length
@@ -142,8 +251,8 @@ async function refresh({ quiet = false } = {}) {
         renderBanner()
         renderSidebar()
         renderGraph()
+        updateStatusBar()
         await renderPanel()
-        // Si el diff abierto ya no aplica (p. ej. el archivo ya no tiene cambios), lo cerramos.
         if (S.center === 'diff' && S.diff && ['staged', 'unstaged', 'untracked'].includes(S.diff.kind)) {
             const still = findWorkingFile(S.diff.file, S.diff.kind)
             if (still) showDiff(S.diff, { silent: true })
@@ -164,14 +273,16 @@ function findWorkingFile(file, kind) {
 }
 
 // Ejecuta una operación git mostrando progreso, errores y refrescando después.
-async function act(label, fn, { success, refreshAfter = true } = {}) {
+// undo: { kind, label, ...datos } para poder deshacerla después.
+async function act(label, fn, { success, refreshAfter = true, undo } = {}) {
     const done = busy(label)
-    let ok = false
+    let before = null
+    if (undo) before = await call('repo:head', S.repo).catch(() => null)
     try {
         await fn()
-        ok = true
         if (success) toast(success, 'success')
     } catch (e) {
+        done()
         if (refreshAfter) await refresh({ quiet: true })
         if (S.snap && S.snap.status.conflicted.length) {
             toast(`Hay ${S.snap.status.conflicted.length} archivo(s) en conflicto. Resuélvelos en el panel derecho.`, 'warn', 9000)
@@ -181,9 +292,15 @@ async function act(label, fn, { success, refreshAfter = true } = {}) {
             toastError(e)
         }
         return false
-    } finally { done() }
-    if (ok && refreshAfter) await refresh()
-    return ok
+    }
+    if (undo && before) {
+        const after = await call('repo:head', S.repo).catch(() => null)
+        const changedHead = !after || after.hash !== before.hash || after.branch !== before.branch
+        if (undo.kind !== 'head' || changedHead) pushUndo({ ...undo, before, after })
+    }
+    done()
+    if (refreshAfter) await refresh()
+    return true
 }
 
 // ======================================================================
@@ -192,13 +309,13 @@ async function act(label, fn, { success, refreshAfter = true } = {}) {
 
 function renderToolbar() {
     const { snap } = S
-    $('#repo-name').textContent = snap.name
     const head = snap.head
-    $('#repo-branch').textContent = head.branch ? head.branch : head.detached ? `HEAD separado (${short(head.hash)})` : 'sin commits'
-    $('#repo-branch').classList.toggle('detached', !!head.detached)
+    $('#repo-branch').textContent = head.branch ? head.branch : head.detached ? `HEAD separado · ${short(head.hash)}` : 'sin commits'
+    $('#branch-picker').classList.toggle('detached', !!head.detached)
     const cur = snap.refs.local.find((b) => b.current)
     $('#ahead-count').textContent = cur && cur.ahead ? cur.ahead : ''
     $('#behind-count').textContent = cur && cur.behind ? cur.behind : ''
+    $('#btn-prs').classList.toggle('hidden', !(S.gh && S.gh.github))
 }
 
 function renderBanner() {
@@ -212,23 +329,26 @@ function renderBanner() {
     const msg = conflicts
         ? `${names[op] || 'Operación'} en curso · ${conflicts} archivo(s) en conflicto`
         : `${names[op]} en curso · todos los conflictos resueltos`
-    el.append(h('span', { text: `⚠ ${msg}` }))
+    el.append(h('div.op-msg', {}, h('span', { html: iconSvg('alert', 16) }), h('span', { text: msg })))
     const actions = h('div.op-actions')
+    if (conflicts) {
+        actions.append(h('button.secondary.sm', { text: 'Resolver conflictos', onclick: () => openConflict(S.snap.status.conflicted[0].path) }))
+    }
     if (op) {
         if (!conflicts) {
             if (op === 'merge') {
-                actions.append(h('button.primary', {
+                actions.append(h('button.primary.sm', {
                     text: 'Completar merge',
                     onclick: () => { S.selected = WIP; renderPanel().then(() => { const s = $('#commit-summary'); if (s) s.focus() }) },
                 }))
             } else {
-                actions.append(h('button.primary', {
+                actions.append(h('button.primary.sm', {
                     text: `Continuar ${names[op].toLowerCase()}`,
                     onclick: () => act('Continuando…', () => call('repo:continue', S.repo, op)),
                 }))
             }
         }
-        actions.append(h('button.danger', {
+        actions.append(h('button.danger.sm', {
             text: `Abortar ${names[op].toLowerCase()}`,
             onclick: async () => {
                 if (await confirmBox(`¿Abortar el ${names[op].toLowerCase()}?`, 'El repositorio volverá al estado anterior a la operación.', { ok: 'Abortar', danger: true })) {
@@ -271,18 +391,22 @@ function groupByFolder(items) {
     return root
 }
 
+const caret = (collapsed) => h('span.caret', { html: iconSvg(collapsed ? 'chevron-right' : 'chevron-down', 12) })
+
 function renderSidebar() {
     const box = $('#sidebar-content')
+    const keepScroll = box.scrollTop
     box.innerHTML = ''
     const { refs, stashes, remotes } = S.snap
     const q = S.filter.toLowerCase()
     const match = (n) => !q || n.toLowerCase().includes(q)
 
-    const section = (key, title, count, children, extra) => {
+    const section = (key, iconName, title, count, children, extra) => {
         const collapsed = S.collapsed[key] && !q
-        const el = h('div.sb-section', {},
+        const el = h('div.sb-section', { 'data-key': key },
             h('div.sb-head', { onclick: () => sectionToggle(key) },
-                h('span.caret', { text: collapsed ? '▸' : '▾' }),
+                caret(collapsed),
+                h('span.sb-head-ico', { html: iconSvg(iconName, 14) }),
                 h('span.sb-title', { text: title }),
                 h('span.sb-count', { text: count }),
                 extra || null))
@@ -296,7 +420,8 @@ function renderSidebar() {
             const collapsed = S.collapsed[fk] && !q
             return h('div.sb-folder', {},
                 h('div.sb-item.folder', { onclick: () => sectionToggle(fk) },
-                    h('span.caret', { text: collapsed ? '▸' : '▾' }), h('span.ico', { text: '📁' }), h('span.name', { text: n.folder })),
+                    caret(collapsed), h('span.ico', { html: iconSvg('folder', 14) }), h('span.name', { text: n.folder }),
+                    h('span.sb-mini-count', { text: n.items.length })),
                 collapsed ? null : h('div.sb-sub', {}, renderTree(n.items, fk, mk)))
         }
         return mk(n)
@@ -304,18 +429,19 @@ function renderSidebar() {
 
     // Locales
     const locals = refs.local.filter((b) => match(b.name)).map((b) => ({ ...b, display: b.name }))
-    section('local', 'LOCAL', refs.local.length, renderTree(groupByFolder(locals), 'local', (b) =>
+    section('local', 'branch', 'Ramas locales', refs.local.length, renderTree(groupByFolder(locals), 'local', (b) =>
         h(`div.sb-item.branch${b.current ? '.current' : ''}`, {
-            title: b.upstream ? `${b.name} → ${b.upstream}` : `${b.name} (sin upstream)`,
+            title: b.upstream ? `${b.name} → ${b.upstream}\nDoble clic para hacer checkout` : `${b.name} (sin publicar)\nDoble clic para hacer checkout`,
             onclick: () => selectCommit(b.hash, true),
             ondblclick: () => checkoutBranch(b.name),
             oncontextmenu: (e) => { e.preventDefault(); localBranchMenu(b) },
         },
-        h('span.ico', { text: b.current ? '✓' : '⑂' }),
+        h('span.ico', { html: iconSvg(b.current ? 'check' : 'branch', 14) }),
         h('span.name', { text: b.display }),
         b.ahead ? h('span.badge.ahead', { text: `↑${b.ahead}` }) : null,
         b.behind ? h('span.badge.behind', { text: `↓${b.behind}` }) : null,
-        b.gone ? h('span.badge.gone', { text: 'gone', title: 'La rama remota ya no existe' }) : null)))
+        b.gone ? h('span.badge.gone', { text: 'gone', title: 'La rama remota ya no existe' }) : null)),
+    h('button.sb-add', { title: 'Nueva rama', html: iconSvg('plus', 14), onclick: (e) => { e.stopPropagation(); newBranchDialog() } }))
 
     // Remotos
     const remoteChildren = []
@@ -325,46 +451,78 @@ function renderSidebar() {
         const key = `remote:${r.name}`
         const collapsed = S.collapsed[key] && !q
         remoteChildren.push(h('div.sb-folder', {},
-            h('div.sb-item.folder', {
-                title: r.url,
-                onclick: () => sectionToggle(key),
-            }, h('span.caret', { text: collapsed ? '▸' : '▾' }), h('span.ico', { text: '☁' }), h('span.name', { text: r.name })),
+            h('div.sb-item.folder', { title: r.url, onclick: () => sectionToggle(key) },
+                caret(collapsed), h('span.ico', { html: iconSvg(/github\.com/.test(r.url) ? 'github' : 'cloud', 14) }), h('span.name', { text: r.name }),
+                h('span.sb-mini-count', { text: list.length })),
             collapsed ? null : h('div.sb-sub', {}, renderTree(groupByFolder(list), key, (b) =>
                 h('div.sb-item.branch', {
+                    title: `${b.name}\nDoble clic para hacer checkout`,
                     onclick: () => selectCommit(b.hash, true),
                     ondblclick: () => checkoutRemote(b.name),
                     oncontextmenu: (e) => { e.preventDefault(); remoteBranchMenu(b) },
-                }, h('span.ico', { text: '⑂' }), h('span.name', { text: b.display }))))))
+                }, h('span.ico', { html: iconSvg('branch', 14) }), h('span.name', { text: b.display }))))))
     }
-    section('remote', 'REMOTOS', remotes.length, remoteChildren,
-        h('button.sb-add', { title: 'Añadir remoto', text: '+', onclick: (e) => { e.stopPropagation(); addRemoteDialog() } }))
+    if (!remotes.length) remoteChildren.push(h('div.sb-empty', {}, 'Sin remotos. ', h('a', { text: 'Añadir uno', onclick: addRemoteDialog })))
+    section('remote', 'cloud', 'Remotos', remotes.length, remoteChildren,
+        h('button.sb-add', { title: 'Añadir remoto', html: iconSvg('plus', 14), onclick: (e) => { e.stopPropagation(); addRemoteDialog() } }))
+
+    // Pull requests
+    if (S.gh && S.gh.github) {
+        let children
+        if (!S.gh.authed) {
+            children = [h('div.sb-empty', { text: 'Inicia sesión en GitHub CLI con "gh auth login" para ver los pull requests.' })]
+        } else if (!S.prs) {
+            children = [h('div.sb-empty', { text: 'Cargando…' })]
+        } else if (!S.prs.length) {
+            children = [h('div.sb-empty', { text: 'No hay pull requests abiertos.' })]
+        } else {
+            children = S.prs.filter((p) => match(`${p.number} ${p.title} ${p.headRefName}`)).map((p) => h('div.sb-item.pr', {
+                title: `#${p.number} ${p.title}\n${p.headRefName} → ${p.baseRefName} · ${p.author ? p.author.login : ''}\nDoble clic para hacer checkout`,
+                ondblclick: () => prCheckout(p),
+                oncontextmenu: (e) => { e.preventDefault(); prMenu(p) },
+                onclick: () => prMenu(p),
+            }, h('span.ico', { html: iconSvg('pr', 14) }), h('span.pr-num', { text: `#${p.number}` }), h('span.name', { text: p.title }),
+            p.isDraft ? h('span.badge.draft', { text: 'draft' }) : null,
+            p.reviewDecision === 'APPROVED' ? h('span.badge.ahead', { text: '✓' }) : null))
+        }
+        section('prs', 'pr', 'Pull requests', S.prs ? S.prs.length : '·', children,
+            S.gh.authed ? h('button.sb-add', { title: 'Crear pull request en GitHub', html: iconSvg('plus', 14), onclick: (e) => { e.stopPropagation(); prCreate() } }) : null)
+    }
 
     // Tags
     const tags = refs.tags.filter((t) => match(t.name))
-    section('tags', 'TAGS', refs.tags.length, tags.map((t) => h('div.sb-item', {
+    section('tags', 'tag', 'Tags', refs.tags.length, tags.length ? tags.map((t) => h('div.sb-item', {
         onclick: () => selectCommit(t.hash, true),
-        oncontextmenu: async (e) => {
-            e.preventDefault()
-            const id = await contextMenu([
-                { id: 'checkout', label: `Checkout ${t.name}` },
-                { id: 'branch', label: `Crear rama desde ${t.name}…` },
-                { type: 'separator' },
-                { id: 'delete', label: `Borrar tag ${t.name}` },
-            ])
-            if (id === 'checkout') act('Checkout…', () => call('repo:checkout', S.repo, t.name))
-            if (id === 'branch') newBranchDialog(t.name)
-            if (id === 'delete' && await confirmBox(`¿Borrar el tag ${t.name}?`, 'Solo se borra en local.', { ok: 'Borrar', danger: true })) {
-                act('Borrando tag…', () => call('repo:delete-tag', S.repo, t.name))
-            }
-        },
-    }, h('span.ico', { text: '🏷' }), h('span.name', { text: t.name }))))
+        oncontextmenu: (e) => { e.preventDefault(); tagMenu(t) },
+    }, h('span.ico', { html: iconSvg('tag', 14) }), h('span.name', { text: t.name }))) : [h('div.sb-empty', { text: 'Sin tags' })])
 
     // Stashes
-    section('stash', 'STASHES', stashes.length, stashes.filter((s) => match(s.subject)).map((s) => h(`div.sb-item${S.selected === s.hash ? '.selected' : ''}`, {
-        title: s.ref,
+    section('stash', 'stash', 'Stashes', stashes.length, stashes.length ? stashes.filter((s) => match(s.subject)).map((s) => h(`div.sb-item${S.selected === s.hash ? '.selected' : ''}`, {
+        title: `${s.ref}\n${s.subject}`,
         onclick: () => selectCommit(s.hash, false),
         oncontextmenu: (e) => { e.preventDefault(); stashMenu(s) },
-    }, h('span.ico', { text: '⊟' }), h('span.name', { text: s.subject }))))
+    }, h('span.ico', { html: iconSvg('stash', 14) }), h('span.name', { text: s.subject.replace(/^On [^:]+: /, '') }))) : [h('div.sb-empty', { text: 'Sin stashes' })])
+
+    // Submódulos
+    if (S.submodules.length) {
+        const labels = { ok: '', modified: 'modificado', uninitialized: 'sin inicializar', conflict: 'conflicto' }
+        section('subs', 'layers', 'Submódulos', S.submodules.length, S.submodules.filter((m) => match(m.path)).map((m) => h('div.sb-item', {
+            title: `${m.path}\n${m.hash}\nDoble clic para abrirlo`,
+            ondblclick: () => (m.state === 'uninitialized' ? updateSubmodules() : openRepo(m.fullPath)),
+            oncontextmenu: async (e) => {
+                e.preventDefault()
+                const id = await contextMenu([
+                    { id: 'open', label: 'Abrir como repositorio', enabled: m.state !== 'uninitialized' },
+                    { id: 'update', label: 'Inicializar / actualizar submódulos' },
+                ])
+                if (id === 'open') openRepo(m.fullPath)
+                if (id === 'update') updateSubmodules()
+            },
+        }, h('span.ico', { html: iconSvg('layers', 14) }), h('span.name', { text: m.path }),
+        labels[m.state] ? h(`span.badge.${m.state === 'uninitialized' ? 'gone' : 'behind'}`, { text: labels[m.state] }) : null)),
+        h('button.sb-add', { title: 'Actualizar submódulos', html: iconSvg('fetch', 14), onclick: (e) => { e.stopPropagation(); updateSubmodules() } }))
+    }
+    box.scrollTop = keepScroll
 }
 
 // ======================================================================
@@ -381,7 +539,6 @@ function refsByHash() {
     const localNames = new Map(refs.local.map((b) => [b.name, b.hash]))
     for (const b of refs.local) add(b.hash, { type: 'local', name: b.name, current: b.current, branch: b })
     for (const r of refs.remote) {
-        // Si la rama local apunta al mismo commit, lo marcamos en su píldora en vez de duplicarla.
         const localName = r.name.split('/').slice(1).join('/')
         if (localNames.get(localName) === r.hash) {
             const pill = map.get(r.hash).find((p) => p.type === 'local' && p.name === localName)
@@ -394,22 +551,29 @@ function refsByHash() {
     return map
 }
 
+function commitMatches(c, q) {
+    if (!q || c.wip) return false
+    const ql = q.toLowerCase()
+    return c.subject.toLowerCase().includes(ql) || c.author.toLowerCase().includes(ql) ||
+        (c.email || '').toLowerCase().includes(ql) || c.hash.startsWith(ql)
+}
+
 function renderGraph() {
     const body = $('#graph-body')
     const { rows, layout } = S
     const { svg, width } = renderGraphSvg(rows, layout, { selected: S.selected, headHash: S.snap.head.hash })
-    const graphW = Math.max(width, 60)
-    $('#graph-view').style.setProperty('--graph-w', `${graphW}px`)
+    $('#graph-view').style.setProperty('--graph-w', `${Math.max(width, 64)}px`)
     const refMap = refsByHash()
     const st = S.snap.status
+    const q = S.search.trim()
+    let matches = 0
     const frag = document.createDocumentFragment()
-    const svgWrap = h('div.graph-svg-wrap', { html: svg })
-    frag.append(svgWrap)
+    frag.append(h('div.graph-svg-wrap', { html: svg }))
 
     rows.forEach((c) => {
         const refsCell = h('div.col-refs')
         if (c.wip) {
-            refsCell.append(h('span.pill.wip', { text: 'WIP' }))
+            refsCell.append(h('span.pill.wip', { html: `${iconSvg('pencil', 11)} WIP` }))
         } else {
             const list = refMap.get(c.hash) || []
             list.sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0))
@@ -422,11 +586,19 @@ function renderGraph() {
             if (st.conflicted.length) parts.push(`${st.conflicted.length} en conflicto`)
             if (st.unstaged.length) parts.push(`${st.unstaged.length} sin preparar`)
             if (st.staged.length) parts.push(`${st.staged.length} preparados`)
-            msgCell = h('div.col-msg', {}, h('span.wip-text', { text: S.commitDraft.summary || '// WIP' }), h('span.muted', { text: `  ${parts.join(' · ') || 'sin cambios'}` }))
+            msgCell = h('div.col-msg', {}, h('span.wip-text', { text: draft().summary || 'Cambios sin commit' }), h('span.wip-meta', { text: parts.join(' · ') || 'sin cambios' }))
         } else {
             msgCell = h('div.col-msg', { title: c.subject }, c.subject)
         }
-        const row = h(`div.commit-row${c.hash === S.selected ? '.selected' : ''}${c.wip ? '.wip' : ''}`, {
+        const isMatch = commitMatches(c, q)
+        if (isMatch) matches++
+        const cls = [
+            'div.commit-row',
+            c.hash === S.selected ? '.selected' : '',
+            c.wip ? '.wip' : '',
+            q && !c.wip ? (isMatch ? '.match' : '.dim') : '',
+        ].join('')
+        frag.append(h(cls, {
             'data-hash': c.hash,
             onclick: () => selectCommit(c.hash, false),
             oncontextmenu: (e) => { e.preventDefault(); if (!c.wip) commitMenu(c) },
@@ -434,31 +606,41 @@ function renderGraph() {
         refsCell,
         h('div.col-graph'),
         msgCell,
-        h('div.col-author', {}, c.wip ? '' : h('span.avatar', { text: initials(c.author), style: { background: avatarColor(c.email) }, title: `${c.author} <${c.email}>` }), c.wip ? '' : c.author),
-        h('div.col-date', { title: c.wip ? '' : fullDate(c.time) }, c.wip ? '' : timeAgo(c.time)))
-        frag.append(row)
+        h('div.col-author', {}, c.wip ? '' : h('span.avatar', { text: initials(c.author), style: { background: avatarColor(c.email) } }), c.wip ? '' : h('span.author-name', { text: c.author })),
+        h('div.col-date', { title: c.wip ? '' : fullDate(c.time) }, c.wip ? '' : timeAgo(c.time))))
     })
+    // Más commits disponibles
+    if (S.snap.commits.length >= S.limit) {
+        frag.append(h('div.load-more', {}, h('button.secondary.sm', {
+            text: `Cargar ${S.limit} commits más`,
+            onclick: () => { S.limit *= 2; refresh() },
+        })))
+    }
     body.innerHTML = ''
     body.append(frag)
-    if (!rows.length) body.append(h('div.empty-graph', { text: 'El repositorio no tiene commits todavía.' }))
+    if (!rows.length) body.append(h('div.empty-state', { text: 'El repositorio no tiene commits todavía.' }))
+    const count = $('#search-count')
+    count.textContent = q ? `${matches} resultado(s)` : ''
+    $('#search-clear').classList.toggle('hidden', !q)
 }
 
 function refPill(r) {
     if (r.type === 'local') {
         return h(`span.pill.local${r.current ? '.current' : ''}`, {
-            title: `${r.name}${r.synced ? ` (sincronizada con ${r.synced.join(', ')})` : ''}\nDoble clic para hacer checkout`,
+            title: `${r.name}${r.synced ? ` · sincronizada con ${r.synced.join(', ')}` : ''}\nDoble clic para hacer checkout`,
             ondblclick: (e) => { e.stopPropagation(); checkoutBranch(r.name) },
             oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); localBranchMenu(r.branch) },
-        }, r.current ? '✓ ' : '', r.name, r.synced ? h('span.pill-cloud', { text: ' ☁' }) : null)
+        }, h('span.pill-ico', { html: iconSvg(r.current ? 'check' : 'branch', 11) }), h('span.pill-text', { text: r.name }),
+        r.synced ? h('span.pill-cloud', { html: iconSvg('cloud', 11) }) : null)
     }
     if (r.type === 'remote') {
         return h('span.pill.remote', {
             title: `${r.name}\nDoble clic para hacer checkout`,
             ondblclick: (e) => { e.stopPropagation(); checkoutRemote(r.name) },
             oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); remoteBranchMenu(r) },
-        }, '☁ ', r.name)
+        }, h('span.pill-ico', { html: iconSvg('cloud', 11) }), h('span.pill-text', { text: r.name }))
     }
-    if (r.type === 'tag') return h('span.pill.tag', { title: r.name }, '🏷 ', r.name)
+    if (r.type === 'tag') return h('span.pill.tag', { title: r.name }, h('span.pill-ico', { html: iconSvg('tag', 11) }), h('span.pill-text', { text: r.name }))
     return h('span.pill.head', { text: 'HEAD' })
 }
 
@@ -470,15 +652,25 @@ function selectCommit(hash, scroll) {
         row.classList.add('selected')
         if (scroll) row.scrollIntoView({ block: 'center' })
     } else if (scroll && hash !== WIP && !S.snap.stashes.some((s) => s.hash === hash)) {
-        toast('Ese commit está fuera de los últimos cargados en el gráfico.', 'info')
+        toast('Ese commit está fuera de los cargados. Usa "Cargar más commits" al final del gráfico.', 'info')
     }
-    // Repintamos solo el SVG para mover el anillo de selección.
     const { svg } = renderGraphSvg(S.rows, S.layout, { selected: hash, headHash: S.snap.head.hash })
     const wrap = $('.graph-svg-wrap')
     if (wrap) wrap.innerHTML = svg
     if (S.center !== 'graph') closeCenter()
     renderSidebar()
     renderPanel()
+}
+
+// Salta al siguiente resultado de la búsqueda.
+function nextSearchMatch(back) {
+    const q = S.search.trim()
+    if (!q) return
+    const list = S.rows.filter((c) => commitMatches(c, q))
+    if (!list.length) return
+    const i = list.findIndex((c) => c.hash === S.selected)
+    const n = back ? (i <= 0 ? list.length - 1 : i - 1) : (i + 1) % list.length
+    selectCommit(list[n].hash, true)
 }
 
 // ======================================================================
@@ -494,10 +686,10 @@ async function renderPanel() {
         details = await call('repo:commit-details', S.repo, hash)
     } catch (e) {
         panel.innerHTML = ''
-        panel.append(h('div.panel-empty', { text: e.message }))
+        panel.append(h('div.empty-state', { text: e.message }))
         return
     }
-    if (S.selected !== hash) return // cambió la selección mientras cargaba
+    if (S.selected !== hash) return
     S.details = details
     renderCommitPanel(panel, details)
 }
@@ -512,10 +704,10 @@ function fileRow(f, { onclick, actions = [], selected, menu }) {
         oncontextmenu: menu ? (e) => { e.preventDefault(); menu() } : null,
         title: f.orig ? `${f.orig} → ${f.path}` : f.path,
     },
-    h(`span.fstatus.s-${code === '?' ? 'n' : code}`, { text: code === '?' ? '+' : code, title: STATUS_LABELS[code] || code }),
-    h('span.fname', {}, h('span', { text: name }), dir ? h('span.fdir', { text: ` ${dir}` }) : null),
-    h('span.factions', {}, actions.map((a) => h(`button.mini${a.danger ? '.danger' : ''}`, {
-        text: a.label,
+    h(`span.fstatus.s-${code === '?' ? 'n' : code}`, { text: code === '?' ? 'N' : code, title: STATUS_LABELS[code] || code }),
+    h('span.fname', {}, h('span', { text: name }), dir ? h('span.fdir', { text: dir }) : null),
+    h('span.factions', {}, actions.map((a) => h(`button.mini${a.danger ? '.danger' : ''}${a.primary ? '.primary' : ''}`, {
+        html: a.icon ? iconSvg(a.icon, 13) + (a.label ? ` ${esc(a.label)}` : '') : esc(a.label),
         title: a.title,
         onclick: (e) => { e.stopPropagation(); a.run() },
     }))))
@@ -528,81 +720,88 @@ function renderWipPanel(panel) {
     panel.innerHTML = ''
     const total = st.staged.length + st.unstaged.length + st.conflicted.length
     panel.append(h('div.panel-head', {},
-        h('div.panel-title', { text: total ? `${total} archivo(s) con cambios` : 'Directorio de trabajo limpio' }),
-        h('div.panel-sub', { text: `en ${currentBranch() || (S.snap.head.hash ? short(S.snap.head.hash) : 'repositorio vacío')}` })))
+        h('div.panel-title', { text: total ? `${total} archivo(s) con cambios` : 'Todo al día' }),
+        h('div.panel-sub', {}, h('span', { html: iconSvg('branch', 12) }), ` ${currentBranch() || (S.snap.head.hash ? short(S.snap.head.hash) : 'repositorio vacío')}`)))
+
+    if (!total && !op.op) {
+        panel.append(h('div.clean-state', {},
+            h('div.clean-ico', { html: iconSvg('check-circle', 34) }),
+            h('b', { text: 'No hay cambios pendientes' }),
+            h('span.muted', { text: 'Cuando modifiques archivos aparecerán aquí para que los prepares y hagas commit.' })))
+    }
 
     const isOpen = (kind, file) => S.center === 'diff' && S.diff && S.diff.kind === kind && S.diff.file === file
 
     if (st.conflicted.length) {
-        panel.append(h('div.files-head.conflict', {}, h('span', { text: `En conflicto (${st.conflicted.length})` })))
+        panel.append(h('div.files-head.conflict', {}, h('span', { html: `${iconSvg('alert', 13)} En conflicto (${st.conflicted.length})` })))
         const list = h('div.file-list')
         for (const f of st.conflicted) {
             list.append(fileRow({ ...f, code: 'U' }, {
                 selected: S.center === 'conflict' && S.conflictFile === f.path,
                 onclick: () => openConflict(f.path),
-                actions: [{ label: 'Resolver', title: 'Abrir el editor de conflictos', run: () => openConflict(f.path) }],
+                actions: [{ label: 'Resolver', primary: true, title: 'Abrir el editor de conflictos', run: () => openConflict(f.path) }],
             }))
         }
         panel.append(list)
     }
 
-    // Sin preparar
-    const unstagedHead = h('div.files-head', {}, h('span', { text: `Sin preparar (${st.unstaged.length})` }))
-    if (st.unstaged.length) {
-        unstagedHead.append(h('div.files-head-actions', {},
-            h('button.mini.danger', { text: 'Descartar todo', onclick: () => discardFiles(st.unstaged.map((f) => f.path)) }),
-            h('button.mini', { text: 'Preparar todo', onclick: () => act('Preparando…', () => call('repo:stage-all', S.repo)) })))
-    }
-    panel.append(unstagedHead)
-    const ul = h('div.file-list')
-    for (const f of st.unstaged) {
-        const kind = f.code === '?' ? 'untracked' : 'unstaged'
-        ul.append(fileRow(f, {
-            selected: isOpen(kind, f.path),
-            onclick: () => showDiff({ kind, file: f.path }),
-            menu: () => workingFileMenu(f, false),
-            actions: [
-                { label: '↺', title: 'Descartar cambios', danger: true, run: () => discardFiles([f.path]) },
-                { label: 'Preparar', title: 'Añadir al stage', run: () => act('Preparando…', () => call('repo:stage', S.repo, [f.path])) },
-            ],
-        }))
-    }
-    if (!st.unstaged.length) ul.append(h('div.file-empty', { text: 'Nada por aquí' }))
-    panel.append(ul)
+    if (total) {
+        const unstagedHead = h('div.files-head', {}, h('span', { text: `Sin preparar · ${st.unstaged.length}` }))
+        if (st.unstaged.length) {
+            unstagedHead.append(h('div.files-head-actions', {},
+                h('button.mini.danger', { html: `${iconSvg('trash', 12)} Descartar`, title: 'Descartar todos los cambios sin preparar', onclick: () => discardFiles(st.unstaged.map((f) => f.path)) }),
+                h('button.mini.primary', { html: `${iconSvg('plus', 12)} Preparar todo`, onclick: () => act('Preparando…', () => call('repo:stage-all', S.repo)) })))
+        }
+        panel.append(unstagedHead)
+        const ul = h('div.file-list')
+        for (const f of st.unstaged) {
+            const kind = f.code === '?' ? 'untracked' : 'unstaged'
+            ul.append(fileRow(f, {
+                selected: isOpen(kind, f.path),
+                onclick: () => showDiff({ kind, file: f.path }),
+                menu: () => workingFileMenu(f, false),
+                actions: [
+                    { icon: 'trash', title: 'Descartar cambios', danger: true, run: () => discardFiles([f.path]) },
+                    { icon: 'plus', label: 'Preparar', title: 'Añadir al stage', run: () => act('Preparando…', () => call('repo:stage', S.repo, [f.path])) },
+                ],
+            }))
+        }
+        if (!st.unstaged.length) ul.append(h('div.file-empty', { text: 'Nada por aquí' }))
+        panel.append(ul)
 
-    // Preparados
-    const stagedHead = h('div.files-head', {}, h('span', { text: `Preparados (${st.staged.length})` }))
-    if (st.staged.length) {
-        stagedHead.append(h('div.files-head-actions', {},
-            h('button.mini', { text: 'Quitar todo', onclick: () => act('Quitando…', () => call('repo:unstage-all', S.repo)) })))
+        const stagedHead = h('div.files-head', {}, h('span', { text: `Preparados · ${st.staged.length}` }))
+        if (st.staged.length) {
+            stagedHead.append(h('div.files-head-actions', {},
+                h('button.mini', { html: `${iconSvg('minus', 12)} Quitar todo`, onclick: () => act('Quitando…', () => call('repo:unstage-all', S.repo)) })))
+        }
+        panel.append(stagedHead)
+        const sl = h('div.file-list')
+        for (const f of st.staged) {
+            sl.append(fileRow(f, {
+                selected: isOpen('staged', f.path),
+                onclick: () => showDiff({ kind: 'staged', file: f.path, orig: f.orig }),
+                menu: () => workingFileMenu(f, true),
+                actions: [{ icon: 'minus', label: 'Quitar', title: 'Quitar del stage', run: () => act('Quitando…', () => call('repo:unstage', S.repo, [f.path])) }],
+            }))
+        }
+        if (!st.staged.length) sl.append(h('div.file-empty', { text: 'Prepara archivos para incluirlos en el commit' }))
+        panel.append(sl)
     }
-    panel.append(stagedHead)
-    const sl = h('div.file-list')
-    for (const f of st.staged) {
-        sl.append(fileRow(f, {
-            selected: isOpen('staged', f.path),
-            onclick: () => showDiff({ kind: 'staged', file: f.path, orig: f.orig }),
-            menu: () => workingFileMenu(f, true),
-            actions: [{ label: 'Quitar', title: 'Quitar del stage', run: () => act('Quitando…', () => call('repo:unstage', S.repo, [f.path])) }],
-        }))
-    }
-    if (!st.staged.length) sl.append(h('div.file-empty', { text: 'Prepara archivos para hacer commit' }))
-    panel.append(sl)
 
     // Caja de commit
-    const draft = S.commitDraft
-    if (op.op && op.mergeMsg && !draft.summary) {
+    const d = draft()
+    if (op.op && op.mergeMsg && !d.summary) {
         const [first, ...rest] = op.mergeMsg.split('\n')
-        draft.summary = first
-        draft.body = rest.join('\n').trim()
+        d.summary = first
+        d.body = rest.join('\n').trim()
     }
-    const summary = h('input#commit-summary', { type: 'text', placeholder: 'Resumen del commit (obligatorio)', maxlength: 200, spellcheck: true })
-    summary.value = draft.summary
+    const summary = h('input#commit-summary', { type: 'text', placeholder: 'Resumen del commit', maxlength: 200 })
+    summary.value = d.summary
     const counter = h('span.char-count')
-    const bodyEl = h('textarea#commit-body', { placeholder: 'Descripción (opcional)', rows: 4 })
-    bodyEl.value = draft.body
+    const bodyEl = h('textarea#commit-body', { placeholder: 'Descripción (opcional)', rows: 3 })
+    bodyEl.value = d.body
     const amend = h('input', { type: 'checkbox' })
-    amend.checked = draft.amend
+    amend.checked = d.amend
     const btn = h('button.primary.commit-btn')
     const updateBtn = () => {
         const n = summary.value.length
@@ -610,32 +809,36 @@ function renderWipPanel(panel) {
         counter.classList.toggle('over', n > 72)
         const can = summary.value.trim() && (st.staged.length || amend.checked || (op.op && !st.conflicted.length))
         btn.disabled = !can || st.conflicted.length > 0
-        btn.textContent = st.conflicted.length
-            ? 'Resuelve los conflictos primero'
-            : amend.checked
-                ? 'Modificar el último commit'
-                : `Commit${st.staged.length ? ` de ${st.staged.length} archivo(s)` : ''} en ${currentBranch() || 'HEAD'}`
+        let label
+        if (st.conflicted.length) label = 'Resuelve los conflictos primero'
+        else if (amend.checked) label = 'Modificar el último commit'
+        else if (!st.staged.length && !op.op) label = 'Prepara archivos para hacer commit'
+        else label = `Commit${st.staged.length ? ` de ${st.staged.length} archivo(s)` : ''} en ${currentBranch() || 'HEAD'}`
+        btn.innerHTML = `${iconSvg('commit', 16)} ${esc(label)}`
         const wipText = $('.commit-row.wip .wip-text')
-        if (wipText) wipText.textContent = summary.value || '// WIP'
+        if (wipText) wipText.textContent = summary.value || 'Cambios sin commit'
     }
-    summary.addEventListener('input', () => { draft.summary = summary.value; updateBtn() })
-    bodyEl.addEventListener('input', () => { draft.body = bodyEl.value })
+    summary.addEventListener('input', () => { d.summary = summary.value; updateBtn() })
+    bodyEl.addEventListener('input', () => { d.body = bodyEl.value })
     amend.addEventListener('change', async () => {
-        draft.amend = amend.checked
+        d.amend = amend.checked
         if (amend.checked && !summary.value.trim() && S.snap.head.hash) {
             const msg = await call('repo:last-message', S.repo)
             const [first, ...rest] = msg.split('\n')
-            summary.value = draft.summary = first
-            bodyEl.value = draft.body = rest.join('\n').trim()
+            summary.value = d.summary = first
+            bodyEl.value = d.body = rest.join('\n').trim()
         }
         updateBtn()
     })
     const doCommit = async () => {
         if (btn.disabled) return
         const message = summary.value.trim() + (bodyEl.value.trim() ? `\n\n${bodyEl.value.trim()}` : '')
-        const ok = await act('Haciendo commit…', () => call('repo:commit', S.repo, { message, amend: amend.checked }), { success: 'Commit creado' })
+        const isAmend = amend.checked
+        const ok = await act(isAmend ? 'Modificando commit…' : 'Haciendo commit…',
+            () => call('repo:commit', S.repo, { message, amend: isAmend }),
+            { success: isAmend ? 'Commit modificado' : 'Commit creado', undo: { kind: 'head', soft: true, label: isAmend ? 'amend' : `commit "${summary.value.trim().slice(0, 40)}"` } })
         if (ok) {
-            S.commitDraft = { summary: '', body: '', amend: false }
+            S.drafts.set(S.repo, { summary: '', body: '', amend: false })
             renderPanel()
         }
     }
@@ -648,9 +851,9 @@ function renderWipPanel(panel) {
     panel.append(h('div.commit-box', {},
         h('div.commit-box-title', {}, h('span', { text: 'Mensaje del commit' }), counter),
         summary, bodyEl,
-        h('label.check', { title: 'Reescribe el último commit con los cambios preparados' }, amend, h('span', { text: 'Amend (modificar el último commit)' })),
+        h('label.check', { title: 'Reescribe el último commit con los cambios preparados' }, amend, h('span', { text: 'Modificar el último commit (amend)' })),
         btn,
-        h('div.hint', { text: '⌘/Ctrl + Enter para hacer commit' })))
+        h('div.hint', { text: `${MOD}Enter para hacer commit` })))
     updateBtn()
     panel.scrollTop = keepScroll
 }
@@ -661,30 +864,44 @@ function renderCommitPanel(panel, d) {
     const [subject, ...rest] = d.message.split('\n')
     const head = h('div.commit-detail', {},
         h('div.cd-top', {},
-            h('span.sha', { text: stash ? stash.ref : short(d.hash), title: 'Copiar SHA', onclick: () => copy(d.hash, 'SHA copiado') }),
-            d.parents.length ? h('span.muted', {}, 'padre: ', ...d.parents.map((p) => h('a.sha-link', { text: short(p), onclick: () => selectCommit(p, true) }))) : h('span.muted', { text: 'commit raíz' })),
+            h('button.sha', { title: 'Copiar SHA completo', onclick: () => copy(d.hash, 'SHA copiado') }, h('span', { html: iconSvg('copy', 11) }), ` ${stash ? stash.ref : short(d.hash)}`),
+            d.parents.length
+                ? h('span.cd-parents', {}, d.parents.length > 1 ? 'padres ' : 'padre ', ...d.parents.map((p) => h('a.sha-link', { text: short(p), onclick: () => selectCommit(p, true) })))
+                : h('span.muted', { text: 'commit raíz' })),
         h('div.cd-subject', { text: subject }),
         rest.join('\n').trim() ? h('pre.cd-body', { text: rest.join('\n').trim() }) : null,
         h('div.cd-author', {},
             h('span.avatar.big', { text: initials(d.author), style: { background: avatarColor(d.email) } }),
             h('div', {},
-                h('b', { text: d.author }), h('span.muted', { text: ` <${d.email}>` }),
-                h('div.muted.small', { text: `escrito ${fullDate(d.time)}` }),
-                d.committer !== d.author ? h('div.muted.small', { text: `commit por ${d.committer} ${timeAgo(d.committerTime)}` }) : null)))
+                h('div', {}, h('b', { text: d.author }), h('span.muted', { text: `  ${d.email}` })),
+                h('div.muted.small', { text: `${fullDate(d.time)} · ${timeAgo(d.time)}` }),
+                d.committer !== d.author ? h('div.muted.small', { text: `commit por ${d.committer}` }) : null)))
     panel.append(head)
     if (stash) {
         panel.append(h('div.row-actions', {},
-            h('button.secondary', { text: 'Aplicar', onclick: () => act('Aplicando stash…', () => call('repo:stash-apply', S.repo, stash.ref)) }),
-            h('button.secondary', { text: 'Pop', onclick: () => act('Aplicando stash…', () => call('repo:stash-pop', S.repo, stash.ref)) }),
-            h('button.danger', { text: 'Borrar', onclick: () => dropStash(stash) })))
+            h('button.secondary.sm', { html: `${iconSvg('pop', 14)} Aplicar`, onclick: () => act('Aplicando stash…', () => call('repo:stash-apply', S.repo, stash.ref)) }),
+            h('button.secondary.sm', { html: `${iconSvg('pop', 14)} Pop`, onclick: () => act('Aplicando stash…', () => call('repo:stash-pop', S.repo, stash.ref)) }),
+            h('button.danger.sm', { html: `${iconSvg('trash', 14)} Borrar`, onclick: () => dropStash(stash) })))
     }
     const parent = d.parents[0] || null
-    panel.append(h('div.files-head', {}, h('span', { text: `${d.files.length} archivo(s) cambiados${d.parents.length > 1 ? ' (respecto al primer padre)' : ''}` })))
+    panel.append(h('div.files-head', {}, h('span', { text: `${d.files.length} archivo(s) cambiados${d.parents.length > 1 ? ' · respecto al primer padre' : ''}` })))
     const list = h('div.file-list')
     for (const f of d.files) {
         list.append(fileRow(f, {
             selected: S.center === 'diff' && S.diff && S.diff.kind === 'commit' && S.diff.hash === d.hash && S.diff.file === f.path,
             onclick: () => showDiff({ kind: 'commit', file: f.path, orig: f.orig, hash: d.hash, parent, code: f.code }),
+            menu: async () => {
+                const id = await contextMenu([
+                    { id: 'history', label: 'Historial del archivo' },
+                    { id: 'blame', label: 'Blame en este commit', enabled: f.code !== 'D' },
+                    { type: 'separator' },
+                    { id: 'copy', label: 'Copiar ruta' },
+                ])
+                if (id === 'history') showFileHistory(f.path)
+                if (id === 'blame') showBlame(f.path, d.hash)
+                if (id === 'copy') copy(f.path, 'Ruta copiada')
+            },
+            actions: [{ icon: 'history', title: 'Historial del archivo', run: () => showFileHistory(f.path) }],
         }))
     }
     panel.append(list)
@@ -698,20 +915,19 @@ async function copy(text, msg) {
 }
 
 // ======================================================================
-// Vista central: diff y conflictos
+// Vista central: diff, historial y conflictos
 // ======================================================================
 
 function showCenter(which) {
     S.center = which
-    $('#graph-view').classList.toggle('hidden', which !== 'graph')
-    $('#diff-view').classList.toggle('hidden', which !== 'diff')
-    $('#conflict-view').classList.toggle('hidden', which !== 'conflict')
+    for (const v of ['graph', 'diff', 'history', 'conflict']) $(`#${v}-view`).classList.toggle('hidden', which !== v)
 }
 
 function closeCenter() {
     S.diff = null
     S.conflictFile = null
     showCenter('graph')
+    if (!S.snap) return
     if (S.selected === WIP) renderWipPanel($('#panel'))
     else if (S.details) renderCommitPanel($('#panel'), S.details)
 }
@@ -730,36 +946,45 @@ async function showDiff(opts, { silent = false } = {}) {
     const parsed = parseDiff(text)
     const stats = diffStats(parsed)
     let actions = null
-    if (opts.kind === 'unstaged') actions = [{ id: 'discard', label: 'Descartar hunk', danger: true }, { id: 'stage', label: 'Preparar hunk' }]
+    if (opts.kind === 'unstaged') actions = [{ id: 'discard', label: 'Descartar', danger: true }, { id: 'stage', label: 'Preparar hunk' }]
     if (opts.kind === 'staged') actions = [{ id: 'unstage', label: 'Quitar hunk' }]
 
     const fileActions = []
+    if (opts.kind !== 'untracked') {
+        fileActions.push(h('button.icon-btn', { title: 'Historial del archivo', html: iconSvg('history', 16), onclick: () => showFileHistory(opts.file) }))
+        if (opts.code !== 'D') fileActions.push(h('button.icon-btn', { title: 'Blame', html: iconSvg('blame', 16), onclick: () => showBlame(opts.file, opts.kind === 'commit' ? opts.hash : null) }))
+    }
     if (opts.kind === 'unstaged' || opts.kind === 'untracked') {
-        fileActions.push(h('button.danger', { text: 'Descartar archivo', onclick: () => discardFiles([opts.file]) }))
-        fileActions.push(h('button.primary', { text: 'Preparar archivo', onclick: () => act('Preparando…', () => call('repo:stage', S.repo, [opts.file])) }))
+        fileActions.push(h('button.danger.sm', { html: `${iconSvg('trash', 14)} Descartar`, onclick: () => discardFiles([opts.file]) }))
+        fileActions.push(h('button.primary.sm', { html: `${iconSvg('plus', 14)} Preparar archivo`, onclick: () => act('Preparando…', () => call('repo:stage', S.repo, [opts.file])) }))
     } else if (opts.kind === 'staged') {
-        fileActions.push(h('button.secondary', { text: 'Quitar del stage', onclick: () => act('Quitando…', () => call('repo:unstage', S.repo, [opts.file])) }))
+        fileActions.push(h('button.secondary.sm', { html: `${iconSvg('minus', 14)} Quitar del stage`, onclick: () => act('Quitando…', () => call('repo:unstage', S.repo, [opts.file])) }))
     }
     const label = { unstaged: 'Sin preparar', untracked: 'Archivo nuevo', staged: 'Preparado', commit: `Commit ${short(opts.hash)}` }[opts.kind]
-    const modeBtn = (mode, text) => h(`button.seg${S.diffMode === mode ? '.on' : ''}`, {
-        text,
+    const modeBtn = (mode, iconName, title) => h(`button.seg${S.diffMode === mode ? '.on' : ''}`, {
+        html: iconSvg(iconName, 14),
+        title,
         onclick: () => { S.diffMode = mode; localStorage.setItem('diffMode', mode); showDiff(opts) },
     })
     const scroll = $('.diff-scroll', view)
     const keep = silent && scroll ? scroll.scrollTop : 0
+    const parts = opts.file.split('/')
+    const name = parts.pop()
     view.innerHTML = ''
     view.append(
-        h('div.diff-header', {},
-            h('div.diff-file', {},
-                h('b', { text: opts.file }),
-                opts.orig ? h('span.muted', { text: `  ← ${opts.orig}` }) : null,
+        h('div.view-header', {},
+            h('div.view-title', {},
+                h('span.view-ico', { html: iconSvg('file', 16) }),
+                h('b', { text: name }),
+                parts.length ? h('span.muted', { text: parts.join('/') }) : null,
+                opts.orig ? h('span.muted', { text: `← ${opts.orig}` }) : null,
                 h('span.diff-kind', { text: label }),
                 h('span.stat-add', { text: `+${stats.add}` }),
                 h('span.stat-del', { text: `−${stats.del}` })),
-            h('div.diff-actions', {},
-                h('div.segmented', {}, modeBtn('inline', 'En línea'), modeBtn('split', 'Lado a lado')),
+            h('div.view-actions', {},
+                h('div.segmented', {}, modeBtn('inline', 'rows', 'En línea'), modeBtn('split', 'split', 'Lado a lado')),
                 ...fileActions,
-                h('button.icon', { text: '✕', title: 'Cerrar (Esc)', onclick: closeCenter }))),
+                h('button.icon-btn', { html: iconSvg('x', 16), title: 'Cerrar (Esc)', onclick: closeCenter }))),
         h('div.diff-scroll', { html: renderDiffHtml(text, S.diffMode, actions, parsed) }))
     $('.diff-scroll', view).scrollTop = keep
     $$('.hunk-btn', view).forEach((b) => b.addEventListener('click', () => hunkAction(parsed, +b.dataset.hunk, b.dataset.hunkAction)))
@@ -770,7 +995,7 @@ async function showDiff(opts, { silent = false } = {}) {
 async function hunkAction(parsed, idx, action) {
     const patch = hunkPatch(parsed, idx)
     if (action === 'discard') {
-        if (!await confirmBox('¿Descartar este hunk?', 'Los cambios de este bloque se perderán.', { ok: 'Descartar', danger: true })) return
+        if (!await confirmBox('¿Descartar este bloque de cambios?', 'Los cambios de este hunk se perderán.', { ok: 'Descartar', danger: true })) return
         return act('Descartando…', () => call('repo:apply-patch', S.repo, patch, { reverse: true }))
     }
     if (action === 'stage') return act('Preparando hunk…', () => call('repo:apply-patch', S.repo, patch, { cached: true }))
@@ -816,28 +1041,45 @@ async function workingFileMenu(f, staged) {
     const items = staged
         ? [{ id: 'unstage', label: 'Quitar del stage' }]
         : [{ id: 'stage', label: 'Preparar' }, { id: 'discard', label: 'Descartar cambios' }]
-    items.push({ type: 'separator' }, { id: 'copy', label: 'Copiar ruta' }, { id: 'reveal', label: 'Abrir archivo' })
+    items.push({ type: 'separator' },
+        { id: 'history', label: 'Historial del archivo', enabled: f.code !== '?' },
+        { id: 'blame', label: 'Blame', enabled: f.code !== '?' && f.code !== 'D' },
+        { type: 'separator' },
+        { id: 'copy', label: 'Copiar ruta' },
+        { id: 'reveal', label: 'Abrir archivo' })
     const id = await contextMenu(items)
     if (id === 'stage') act('Preparando…', () => call('repo:stage', S.repo, [f.path]))
     if (id === 'unstage') act('Quitando…', () => call('repo:unstage', S.repo, [f.path]))
     if (id === 'discard') discardFiles([f.path])
+    if (id === 'history') showFileHistory(f.path)
+    if (id === 'blame') showBlame(f.path)
     if (id === 'copy') copy(f.path, 'Ruta copiada')
     if (id === 'reveal') call('app:reveal', `${S.repo}/${f.path}`)
 }
 
 async function checkoutBranch(name) {
     if (name === currentBranch()) return
-    act(`Checkout ${name}…`, () => call('repo:checkout', S.repo, name), { success: `Ahora estás en ${name}` })
+    act(`Checkout ${name}…`, () => call('repo:checkout', S.repo, name), { success: `Ahora estás en ${name}`, undo: { kind: 'checkout', label: `checkout ${name}` } })
 }
 
 async function checkoutRemote(name) {
-    act(`Checkout ${name}…`, () => call('repo:checkout-remote', S.repo, name), { success: `Rama local creada desde ${name}` })
+    const local = name.split('/').slice(1).join('/')
+    const existed = S.snap.refs.local.some((b) => b.name === local)
+    const ok = await act(`Checkout ${name}…`, () => call('repo:checkout-remote', S.repo, name),
+        { success: existed ? `Ahora estás en ${local}` : `Rama local ${local} creada desde ${name}`, undo: { kind: 'checkout', label: `checkout ${local}` } })
+    if (ok && !existed) {
+        // Deshacer debería también borrar la rama local creada: lo convertimos en branch-create.
+        const st = undoStacks()
+        const last = st.undo[st.undo.length - 1]
+        if (last && last.kind === 'checkout') Object.assign(last, { kind: 'branch-create', name: local, hash: last.after.hash, checkedOut: true })
+    }
 }
 
 async function newBranchDialog(from) {
+    const base = from ? (from.length === 40 ? short(from) : from) : (currentBranch() || 'HEAD')
     const v = await form({
         title: 'Nueva rama',
-        message: from ? `Se creará desde ${from.length === 40 ? short(from) : from}.` : `Se creará desde ${currentBranch() || 'HEAD'}.`,
+        message: `Se creará a partir de ${base}.`,
         fields: [
             { name: 'name', label: 'Nombre de la rama', placeholder: 'feature/mi-cambio', required: true },
             { name: 'checkout', label: 'Cambiar a la nueva rama', type: 'checkbox', value: true },
@@ -846,7 +1088,14 @@ async function newBranchDialog(from) {
     })
     if (!v) return
     const name = v.name.trim().replace(/\s+/g, '-')
-    act('Creando rama…', () => call('repo:create-branch', S.repo, { name, from, checkout: v.checkout }), { success: `Rama ${name} creada` })
+    const before = await call('repo:head', S.repo)
+    const ok = await act('Creando rama…', () => call('repo:create-branch', S.repo, { name, from, checkout: v.checkout }),
+        { success: `Rama ${name} creada` })
+    if (ok) {
+        const b = S.snap.refs.local.find((x) => x.name === name)
+        const after = await call('repo:head', S.repo)
+        pushUndo({ kind: 'branch-create', label: `crear rama ${name}`, name, hash: b ? b.hash : after.hash, checkedOut: v.checkout, before, after })
+    }
 }
 
 async function localBranchMenu(b) {
@@ -861,6 +1110,7 @@ async function localBranchMenu(b) {
         { type: 'separator' },
         { id: 'push', label: 'Push', enabled: isCur },
         { id: 'pull', label: 'Pull', enabled: isCur && !!b.upstream },
+        { id: 'pr', label: 'Crear pull request en GitHub', enabled: isCur && !!(S.gh && S.gh.authed) },
         { type: 'separator' },
         { id: 'branch', label: `Crear rama desde ${b.name}…` },
         { id: 'rename', label: 'Renombrar…' },
@@ -872,14 +1122,19 @@ async function localBranchMenu(b) {
     if (id === 'checkout') checkoutBranch(b.name)
     if (id === 'merge') mergeDialog(b.name)
     if (id === 'rebase' && await confirmBox(`¿Rebase de ${cur} sobre ${b.name}?`, 'Reescribe los commits de tu rama actual sobre la otra. No lo hagas con commits ya publicados que otros usen.', { ok: 'Rebase' })) {
-        act('Rebase…', () => call('repo:rebase', S.repo, b.name), { success: 'Rebase completado' })
+        act('Rebase…', () => call('repo:rebase', S.repo, b.name), { success: 'Rebase completado', undo: { kind: 'head', label: `rebase sobre ${b.name}` } })
     }
     if (id === 'push') doPush()
     if (id === 'pull') doPull()
+    if (id === 'pr') prCreate()
     if (id === 'branch') newBranchDialog(b.name)
     if (id === 'rename') {
         const v = await form({ title: 'Renombrar rama', fields: [{ name: 'to', label: 'Nuevo nombre', value: b.name, required: true }], ok: 'Renombrar' })
-        if (v && v.to.trim() !== b.name) act('Renombrando…', () => call('repo:rename-branch', S.repo, { from: b.name, to: v.to.trim() }))
+        const to = v && v.to.trim()
+        if (to && to !== b.name) {
+            const ok = await act('Renombrando…', () => call('repo:rename-branch', S.repo, { from: b.name, to }))
+            if (ok) pushUndo({ kind: 'branch-rename', label: `renombrar ${b.name}`, from: b.name, to })
+        }
     }
     if (id === 'copy') copy(b.name)
     if (id === 'finish') flowFinish(b.name)
@@ -889,13 +1144,14 @@ async function localBranchMenu(b) {
 async function deleteBranch(b) {
     const v = await form({
         title: `Borrar rama ${b.name}`,
-        message: 'Se borrará la rama local.',
+        message: 'Se borrará la rama local. Puedes deshacerlo con ⌘Z.',
         fields: [{ name: 'force', label: 'Forzar aunque tenga commits sin fusionar (-D)', type: 'checkbox' }],
         ok: 'Borrar',
         danger: true,
     })
     if (!v) return
-    act('Borrando rama…', () => call('repo:delete-branch', S.repo, { name: b.name, force: v.force }), { success: `Rama ${b.name} borrada` })
+    const ok = await act('Borrando rama…', () => call('repo:delete-branch', S.repo, { name: b.name, force: v.force }), { success: `Rama ${b.name} borrada` })
+    if (ok) pushUndo({ kind: 'branch-delete', label: `borrar rama ${b.name}`, name: b.name, hash: b.hash })
 }
 
 async function remoteBranchMenu(b) {
@@ -910,8 +1166,25 @@ async function remoteBranchMenu(b) {
     if (id === 'checkout') checkoutRemote(b.name)
     if (id === 'merge') mergeDialog(b.name)
     if (id === 'branch') newBranchDialog(b.name)
-    if (id === 'delete' && await confirmBox(`¿Borrar ${b.name} del servidor remoto?`, 'Se ejecutará git push --delete. Afecta a todo el equipo.', { ok: 'Borrar del remoto', danger: true })) {
+    if (id === 'delete' && await confirmBox(`¿Borrar ${b.name} del servidor remoto?`, 'Se ejecutará git push --delete. Afecta a todo el equipo y no se puede deshacer desde aquí.', { ok: 'Borrar del remoto', danger: true })) {
         act('Borrando rama remota…', () => call('repo:delete-remote-branch', S.repo, b.name), { success: 'Rama remota borrada' })
+    }
+}
+
+async function tagMenu(t) {
+    const id = await contextMenu([
+        { id: 'checkout', label: `Checkout ${t.name}` },
+        { id: 'branch', label: `Crear rama desde ${t.name}…` },
+        { id: 'copy', label: 'Copiar nombre' },
+        { type: 'separator' },
+        { id: 'delete', label: `Borrar tag ${t.name}` },
+    ])
+    if (id === 'checkout') act('Checkout…', () => call('repo:checkout', S.repo, t.name), { undo: { kind: 'checkout', label: `checkout ${t.name}` } })
+    if (id === 'branch') newBranchDialog(t.name)
+    if (id === 'copy') copy(t.name)
+    if (id === 'delete' && await confirmBox(`¿Borrar el tag ${t.name}?`, 'Solo se borra en local.', { ok: 'Borrar', danger: true })) {
+        const ok = await act('Borrando tag…', () => call('repo:delete-tag', S.repo, t.name))
+        if (ok) pushUndo({ kind: 'tag-delete', label: `borrar tag ${t.name}`, name: t.name, hash: t.hash })
     }
 }
 
@@ -935,8 +1208,8 @@ async function mergeDialog(ref) {
     })
     if (!v) return
     const ok = await act(`Merge ${ref}…`, () => call('repo:merge', S.repo, { ref, noFF: v.mode === 'noff', squash: v.mode === 'squash' }),
-        { success: v.mode === 'squash' ? 'Cambios preparados: revisa y haz commit' : `${ref} fusionada en ${cur}` })
-    if (ok && v.mode === 'squash') { S.selected = WIP; S.commitDraft.summary = `Squash de ${ref}`; renderPanel() }
+        { success: v.mode === 'squash' ? 'Cambios preparados: revisa y haz commit' : `${ref} fusionada en ${cur}`, undo: { kind: 'head', label: `merge ${ref}` } })
+    if (ok && v.mode === 'squash') { S.selected = WIP; draft().summary = `Squash de ${ref}`; renderPanel() }
 }
 
 async function commitMenu(c) {
@@ -948,6 +1221,7 @@ async function commitMenu(c) {
         { type: 'separator' },
         { id: 'cherry', label: `Cherry-pick en ${cur || 'HEAD'}` },
         { id: 'revert', label: 'Revertir este commit' },
+        { id: 'rebase-i', label: `Rebase interactivo de ${cur || 'HEAD'} desde aquí…`, enabled: !!cur },
         {
             label: `Reset ${cur || 'HEAD'} a este commit`,
             submenu: [
@@ -970,22 +1244,28 @@ async function commitMenu(c) {
             ],
             ok: 'Crear tag',
         })
-        if (v) act('Creando tag…', () => call('repo:create-tag', S.repo, { name: v.name.trim(), hash: c.hash, message: v.message.trim() }), { success: 'Tag creado' })
+        if (v) {
+            const name = v.name.trim()
+            const message = v.message.trim()
+            const ok = await act('Creando tag…', () => call('repo:create-tag', S.repo, { name, hash: c.hash, message }), { success: 'Tag creado' })
+            if (ok) pushUndo({ kind: 'tag-create', label: `crear tag ${name}`, name, hash: c.hash, message })
+        }
     }
     if (id === 'checkout' && await confirmBox(`¿Checkout de ${short(c.hash)}?`, 'Quedarás en modo HEAD separado. Crea una rama si vas a hacer commits.', { ok: 'Checkout' })) {
-        act('Checkout…', () => call('repo:checkout', S.repo, c.hash))
+        act('Checkout…', () => call('repo:checkout', S.repo, c.hash), { undo: { kind: 'checkout', label: `checkout ${short(c.hash)}` } })
     }
-    if (id === 'cherry') act('Cherry-pick…', () => call('repo:cherry-pick', S.repo, c.hash), { success: 'Cherry-pick aplicado' })
+    if (id === 'cherry') act('Cherry-pick…', () => call('repo:cherry-pick', S.repo, c.hash), { success: 'Cherry-pick aplicado', undo: { kind: 'head', label: `cherry-pick ${short(c.hash)}` } })
     if (id === 'revert' && await confirmBox(`¿Revertir ${short(c.hash)}?`, `Se creará un commit nuevo que deshace "${c.subject}".`, { ok: 'Revertir' })) {
-        act('Revirtiendo…', () => call('repo:revert', S.repo, c.hash), { success: 'Commit revertido' })
+        act('Revirtiendo…', () => call('repo:revert', S.repo, c.hash), { success: 'Commit revertido', undo: { kind: 'head', label: `revert ${short(c.hash)}` } })
     }
+    if (id === 'rebase-i') openInteractiveRebase(c.hash)
     if (id && id.startsWith('reset-')) {
         const mode = id.slice(6)
         const danger = mode === 'hard'
         if (await confirmBox(`¿Reset ${mode} de ${cur || 'HEAD'} a ${short(c.hash)}?`,
-            danger ? 'Se perderán todos los cambios sin commit y los commits posteriores de esta rama.' : 'Los commits posteriores dejarán de estar en la rama, pero sus cambios se conservan.',
+            danger ? 'Se perderán todos los cambios sin commit (eso no se puede deshacer). Los commits posteriores se pueden recuperar con ⌘Z.' : 'Los commits posteriores dejarán de estar en la rama, pero sus cambios se conservan.',
             { ok: `Reset ${mode}`, danger })) {
-            act('Reset…', () => call('repo:reset', S.repo, { hash: c.hash, mode }))
+            act('Reset…', () => call('repo:reset', S.repo, { hash: c.hash, mode }), { undo: { kind: 'head', soft: mode === 'soft', label: `reset ${mode}` } })
         }
     }
     if (id === 'copy') copy(c.hash, 'SHA copiado')
@@ -1016,11 +1296,12 @@ async function stashDialog() {
     if (!st.staged.length && !st.unstaged.length) return toast('No hay cambios que guardar en el stash.', 'info')
     const v = await form({
         title: 'Guardar cambios en stash',
+        message: 'Aparta tus cambios para dejar el directorio limpio. Los recuperas luego con Pop.',
         fields: [
-            { name: 'message', label: 'Descripción (opcional)', placeholder: 'WIP en el login' },
+            { name: 'message', label: 'Descripción (opcional)', placeholder: 'A medias con el login' },
             { name: 'untracked', label: 'Incluir archivos nuevos', type: 'checkbox', value: true },
         ],
-        ok: 'Stash',
+        ok: 'Guardar en stash',
     })
     if (!v) return
     act('Guardando stash…', () => call('repo:stash-save', S.repo, { message: v.message.trim(), includeUntracked: v.untracked }), { success: 'Cambios guardados en el stash' })
@@ -1041,16 +1322,75 @@ async function addRemoteDialog() {
         ok: 'Añadir',
         width: 520,
     })
-    if (v) act('Añadiendo remoto…', () => call('repo:add-remote', S.repo, { name: v.name.trim(), url: v.url.trim() }), { success: 'Remoto añadido' })
+    if (v) {
+        const ok = await act('Añadiendo remoto…', () => call('repo:add-remote', S.repo, { name: v.name.trim(), url: v.url.trim() }), { success: 'Remoto añadido' })
+        if (ok) loadExtras()
+    }
+}
+
+async function updateSubmodules() {
+    const ok = await act('Actualizando submódulos…', () => call('repo:submodule-update', S.repo), { success: 'Submódulos actualizados' })
+    if (ok) loadExtras()
+}
+
+// ---------- GitHub ----------
+
+async function prMenu(p) {
+    const id = await contextMenu([
+        { id: 'checkout', label: `Checkout de #${p.number} (${p.headRefName})` },
+        { id: 'open', label: 'Abrir en GitHub' },
+        { id: 'copy', label: 'Copiar enlace' },
+    ])
+    if (id === 'checkout') prCheckout(p)
+    if (id === 'open') call('app:open-external', p.url)
+    if (id === 'copy') copy(p.url, 'Enlace copiado')
+}
+
+function prCheckout(p) {
+    act(`Checkout de #${p.number}…`, () => call('repo:gh-pr-checkout', S.repo, p.number), { success: `Estás en la rama de #${p.number}`, undo: { kind: 'checkout', label: `checkout PR #${p.number}` } })
+}
+
+async function prCreate() {
+    const cur = S.snap.refs.local.find((b) => b.current)
+    if (cur && !cur.upstream) {
+        if (!await confirmBox(`La rama ${cur.name} no está publicada.`, 'Hay que hacer push antes de crear el pull request. ¿Hacer push ahora?', { ok: 'Push y continuar' })) return
+        const ok = await act('Push…', () => call('repo:push', S.repo, {}), { success: 'Rama publicada' })
+        if (!ok) return
+    }
+    try {
+        await call('repo:gh-pr-create', S.repo)
+        toast('Se ha abierto GitHub en el navegador para crear el pull request.', 'success')
+    } catch (e) { toastError(e) }
+}
+
+async function prsAction() {
+    if (!S.gh) await loadExtras()
+    if (!S.gh || !S.gh.installed) {
+        return toast('Para ver los pull requests instala GitHub CLI (cli.github.com) y ejecuta "gh auth login".', 'info', 9000)
+    }
+    if (!S.gh.github) return toast('Este repositorio no tiene un remoto de GitHub.', 'info')
+    if (!S.gh.authed) return toast('Inicia sesión en GitHub CLI con "gh auth login" en una terminal.', 'warn', 9000)
+    S.collapsed.prs = false
+    S.prs = await call('repo:gh-prs', S.repo).catch((e) => { toastError(e); return S.prs })
+    renderSidebar()
+    const el = $('.sb-section[data-key="prs"]')
+    if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' })
 }
 
 // ---------- Remotos ----------
 
-const doFetch = () => act('Fetch…', () => call('repo:fetch', S.repo), { success: 'Fetch completado' })
+async function doFetch() {
+    const ok = await act('Fetch…', () => call('repo:fetch', S.repo), { success: 'Fetch completado' })
+    if (ok) {
+        markFetched()
+        if (S.gh && S.gh.authed) loadExtras()
+    }
+}
 
 async function doPull() {
     const mode = localStorage.getItem('pullMode') || 'merge'
-    act('Pull…', () => call('repo:pull', S.repo, { rebase: mode === 'rebase' }), { success: 'Pull completado' })
+    const ok = await act('Pull…', () => call('repo:pull', S.repo, { rebase: mode === 'rebase' }), { success: 'Pull completado', undo: { kind: 'head', label: 'pull' } })
+    if (ok) markFetched()
 }
 
 async function doPush() {
@@ -1088,7 +1428,7 @@ async function pullMenu() {
 async function flowInit() {
     const cfg = await call('flow:config', S.repo)
     const v = await form({
-        title: 'Inicializar Git Flow',
+        title: 'Configurar Git Flow',
         message: 'Define las ramas y prefijos. Si la rama de desarrollo no existe, se crea desde la principal.',
         fields: [
             { name: 'main', label: 'Rama de producción', value: cfg.main, required: true },
@@ -1097,28 +1437,32 @@ async function flowInit() {
             { name: 'release', label: 'Prefijo de releases', value: cfg.release, required: true },
             { name: 'hotfix', label: 'Prefijo de hotfixes', value: cfg.hotfix, required: true },
         ],
-        ok: 'Inicializar',
+        ok: 'Guardar',
     })
-    if (v) act('Inicializando Git Flow…', () => call('flow:init', S.repo, v), { success: 'Git Flow listo' })
+    if (v) act('Configurando Git Flow…', () => call('flow:init', S.repo, v), { success: 'Git Flow listo' })
 }
 
 async function flowStart(type) {
     const cfg = await call('flow:config', S.repo)
     const base = type === 'hotfix' ? cfg.main : cfg.develop
     if (!cfg.branches.includes(base)) {
-        if (await confirmBox(`No existe la rama "${base}".`, '¿Quieres inicializar Git Flow ahora?', { ok: 'Inicializar' })) flowInit()
+        if (await confirmBox(`No existe la rama "${base}".`, '¿Quieres configurar Git Flow ahora?', { ok: 'Configurar' })) flowInit()
         return
     }
-    const names = { feature: 'feature', release: 'release', hotfix: 'hotfix' }
     const v = await form({
-        title: `Iniciar ${names[type]}`,
-        message: `Se creará ${cfg[type]}<nombre> desde ${base}.`,
+        title: `Iniciar ${type}`,
+        message: `Se creará ${cfg[type]}<nombre> a partir de ${base}.`,
         fields: [{ name: 'name', label: 'Nombre', placeholder: type === 'feature' ? 'login-con-google' : '1.2.0', required: true }],
         ok: 'Iniciar',
     })
     if (!v) return
     const name = v.name.trim().replace(/\s+/g, '-')
-    act(`Iniciando ${type}…`, () => call('flow:start', S.repo, { type, name }), { success: `${cfg[type]}${name} creada` })
+    const before = await call('repo:head', S.repo)
+    const ok = await act(`Iniciando ${type}…`, () => call('flow:start', S.repo, { type, name }), { success: `${cfg[type]}${name} creada` })
+    if (ok) {
+        const after = await call('repo:head', S.repo)
+        pushUndo({ kind: 'branch-create', label: `iniciar ${cfg[type]}${name}`, name: `${cfg[type]}${name}`, hash: after.hash, checkedOut: true, before, after })
+    }
 }
 
 async function flowFinish(branch) {
@@ -1127,7 +1471,6 @@ async function flowFinish(branch) {
     let type = null
     for (const t of ['feature', 'release', 'hotfix']) if (branch && branch.startsWith(cfg[t])) type = t
     if (!type) {
-        // Ofrecemos elegir entre las ramas de flow existentes.
         const candidates = S.snap.refs.local.filter((b) => [cfg.feature, cfg.release, cfg.hotfix].some((p) => b.name.startsWith(p)))
         if (!candidates.length) return toast('No hay ramas feature/, release/ ni hotfix/ que finalizar.', 'info')
         const id = await contextMenu(candidates.map((b) => ({ id: b.name, label: `Finalizar ${b.name}` })))
@@ -1139,22 +1482,14 @@ async function flowFinish(branch) {
     if (type !== 'feature') fields.unshift({ name: 'tag', label: `Tag en ${cfg.main} (opcional)`, value: branch.slice(cfg[type].length), placeholder: 'v1.2.0' })
     const st = S.snap.status
     if (st.staged.length || st.unstaged.length) return toast('Tienes cambios sin commit. Haz commit o stash antes de finalizar.', 'warn')
-    const v = await form({
-        title: `Finalizar ${branch}`,
-        message: `Se fusionará (--no-ff) en ${targets}.`,
-        fields,
-        ok: 'Finalizar',
-    })
+    const v = await form({ title: `Finalizar ${branch}`, message: `Se fusionará (--no-ff) en ${targets}.`, fields, ok: 'Finalizar' })
     if (!v) return
     const done = busy(`Finalizando ${branch}…`)
     try {
         const r = await call('flow:finish', S.repo, { branch, deleteBranch: v.del, tag: (v.tag || '').trim() || null })
         done()
-        if (r.conflict) {
-            toast(`Conflictos al fusionar en ${r.target}. Resuélvelos, completa el merge y vuelve a finalizar.`, 'warn', 10000)
-        } else {
-            toast(`${branch} finalizada en ${r.targets.join(' y ')}`, 'success')
-        }
+        if (r.conflict) toast(`Conflictos al fusionar en ${r.target}. Resuélvelos, completa el merge y vuelve a finalizar.`, 'warn', 10000)
+        else toast(`${branch} finalizada en ${r.targets.join(' y ')}`, 'success')
     } catch (e) {
         done()
         toastError(e)
@@ -1180,6 +1515,44 @@ async function flowMenu() {
 }
 
 // ======================================================================
+// Paneles redimensionables
+// ======================================================================
+
+function initResizers() {
+    const sizes = JSON.parse(localStorage.getItem('panelSizes') || '{}')
+    const sidebar = $('#sidebar')
+    const panel = $('#panel')
+    if (sizes.sidebar) sidebar.style.width = `${sizes.sidebar}px`
+    if (sizes.panel) panel.style.width = `${sizes.panel}px`
+    for (const r of $$('.resizer')) {
+        r.addEventListener('mousedown', (e) => {
+            e.preventDefault()
+            const which = r.dataset.resize
+            const target = which === 'sidebar' ? sidebar : panel
+            const startX = e.clientX
+            const startW = target.getBoundingClientRect().width
+            r.classList.add('active')
+            document.body.classList.add('resizing')
+            const move = (ev) => {
+                const dx = ev.clientX - startX
+                const w = Math.max(180, Math.min(620, which === 'sidebar' ? startW + dx : startW - dx))
+                target.style.width = `${w}px`
+            }
+            const up = () => {
+                r.classList.remove('active')
+                document.body.classList.remove('resizing')
+                document.removeEventListener('mousemove', move)
+                document.removeEventListener('mouseup', up)
+                sizes[which] = Math.round(target.getBoundingClientRect().width)
+                localStorage.setItem('panelSizes', JSON.stringify(sizes))
+            }
+            document.addEventListener('mousemove', move)
+            document.addEventListener('mouseup', up)
+        })
+    }
+}
+
+// ======================================================================
 // Enlaces de acciones y arranque
 // ======================================================================
 
@@ -1188,7 +1561,7 @@ const ACTIONS = {
     'open-path': (p) => openRepo(p),
     clone: cloneDialog,
     init: initDialog,
-    close: () => { if (S.repo) showWelcome() },
+    close: () => { if (S.repo) closeTab(S.repo) },
     refresh: () => refresh(),
     fetch: () => S.repo && doFetch(),
     pull: () => S.repo && doPull(),
@@ -1196,32 +1569,61 @@ const ACTIONS = {
     branch: () => S.repo && newBranchDialog(),
     stash: () => S.repo && stashDialog(),
     pop: () => S.repo && popStash(),
+    undo: () => S.repo && undoLast(),
+    redo: () => S.repo && redoLast(),
     'add-remote': () => S.repo && addRemoteDialog(),
     reveal: () => S.repo && call('app:reveal', S.repo),
-    terminal: () => S.repo && call('app:terminal', S.repo),
+    terminal: () => S.repo && call('app:terminal', S.repo).catch(toastError),
     'flow-menu': () => S.repo && flowMenu(),
     'flow-init': () => S.repo && flowInit(),
     'flow-start': (type) => S.repo && flowStart(type),
     'flow-finish': () => S.repo && flowFinish(),
+    prs: () => S.repo && prsAction(),
+    'pr-create': () => S.repo && prCreate(),
+    'submodules-update': () => S.repo && updateSubmodules(),
+    palette: () => openPalette(),
+    search: () => { if (S.repo) { closeCenter(); $('#commit-search').focus(); $('#commit-search').select() } },
+    theme: () => toggleTheme(),
+    settings: () => settingsDialog(),
+    profile: () => profileDialog(),
 }
 
 document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]')
-    if (btn && ACTIONS[btn.dataset.action]) ACTIONS[btn.dataset.action]()
+    if (btn && !btn.disabled && ACTIONS[btn.dataset.action]) ACTIONS[btn.dataset.action]()
 })
 
-// Clic derecho en Pull para elegir merge o rebase.
-document.querySelector('[data-action="pull"]').addEventListener('contextmenu', (e) => { e.preventDefault(); if (S.repo) pullMenu() })
+$('[data-action="pull"]').addEventListener('contextmenu', (e) => { e.preventDefault(); if (S.repo) pullMenu() })
+$('#home-tab').addEventListener('click', showWelcome)
+$('#branch-picker').addEventListener('click', () => openPalette('branches'))
+$('#recent-filter').addEventListener('input', debounce(renderRecent, 100))
 
 gitwise.onMenu((action, payload) => { if (ACTIONS[action]) ACTIONS[action](payload) })
 gitwise.onFocus(debounce(() => { if (S.repo) refresh({ quiet: true }) }, 300))
 
 $('#sidebar-filter').addEventListener('input', debounce((e) => { S.filter = e.target.value; renderSidebar() }, 120))
 
+const searchInput = $('#commit-search')
+searchInput.addEventListener('input', debounce(() => { S.search = searchInput.value; if (S.snap) renderGraph() }, 120))
+searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); nextSearchMatch(e.shiftKey) }
+    if (e.key === 'Escape') { searchInput.value = ''; S.search = ''; renderGraph(); searchInput.blur() }
+})
+$('#search-clear').addEventListener('click', () => { searchInput.value = ''; S.search = ''; renderGraph() })
+
+const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)
+
 document.addEventListener('keydown', (e) => {
+    const mod = isMac ? e.metaKey : e.ctrlKey
     if (e.key === 'Escape' && S.center !== 'graph' && !$('#modal-root').children.length) closeCenter()
-    // Flechas arriba/abajo para moverse por el gráfico.
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && S.repo && S.center === 'graph' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    // ⌘Z / ⇧⌘Z deshacen acciones git cuando no se está escribiendo en un campo de texto.
+    if (mod && e.key.toLowerCase() === 'z' && !typing() && S.repo && !$('#modal-root').children.length) {
+        e.preventDefault()
+        if (e.shiftKey) redoLast()
+        else undoLast()
+    }
+    if (!isMac && e.ctrlKey && e.key.toLowerCase() === 'y' && !typing() && S.repo) { e.preventDefault(); redoLast() }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && S.repo && S.center === 'graph' && !typing() && !$('#modal-root').children.length) {
         e.preventDefault()
         const i = S.rows.findIndex((c) => c.hash === S.selected)
         const n = S.rows[Math.max(0, Math.min(S.rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]
@@ -1231,7 +1633,20 @@ document.addEventListener('keydown', (e) => {
     }
 })
 
+// ---------- Arranque ----------
+
+document.body.classList.add(`platform-${gitwise.platform}`)
+$('#palette-kbd').textContent = isMac ? '⌘K' : 'Ctrl+K'
+hydrateIcons()
+applyTheme()
+initResizers()
+scheduleAutoFetch()
 call('app:git-version').then((v) => { $('#git-version').textContent = v }).catch(() => {
     $('#git-version').textContent = '⚠ No se encontró git en el sistema. Instálalo para usar GitWise.'
 })
-showWelcome()
+
+// Restaurar las pestañas de la sesión anterior.
+const lastActive = localStorage.getItem('activeTab')
+if (lastActive && Tabs.list.includes(lastActive)) openRepo(lastActive)
+else showWelcome()
+renderTabs()
