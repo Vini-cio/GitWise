@@ -45,6 +45,13 @@ Cliente git visual, libre y gratuito, inspirado en GitKraken. Sirve para gestion
 - **Pull requests de GitHub** mediante [GitHub CLI](https://cli.github.com/) (`gh`): listar, checkout, abrir y crear.
 - **Submódulos**: ver su estado, inicializarlos/actualizarlos y abrirlos como repositorio.
 - **Perfil de git** (nombre y email, global o por repositorio), **fetch automático** y **tema claro/oscuro**.
+- **Worktrees**: varias ramas abiertas a la vez, cada una en su carpeta y en su pestaña.
+- **Espacios de trabajo**: agrupa repositorios para ver su estado de un vistazo y hacer fetch o pull de todos a la vez.
+- **Git LFS**: ver qué tipos de archivo se guardan con LFS, seguir otros nuevos y descargar los que falten (requiere [git-lfs](https://git-lfs.com)).
+
+## Descargas
+
+Los instaladores para Windows (`.exe`), macOS (`.zip`, Apple Silicon) y Linux (`.deb` y `.zip`) están en [Releases](https://github.com/Vini-cio/GitWise/releases). Aún no están firmados: en macOS, ábrela la primera vez con clic derecho → Abrir; en Windows, si sale SmartScreen, "Más información" → "Ejecutar de todas formas".
 
 ## Requisitos
 
@@ -60,6 +67,8 @@ npm start          # abre la app
 npm run make       # genera instaladores en out/make
 ```
 
+Para publicar una versión, crea y sube un tag `vX.Y.Z` (por ejemplo `git tag v1.1.0 && git push origin v1.1.0`). GitHub Actions genera los instaladores de los tres sistemas con esa versión y los adjunta a una release nueva.
+
 Las credenciales de los remotos las gestiona git (Keychain en macOS, Git Credential Manager en Windows, claves SSH). GitWise nunca pide contraseñas: si faltan credenciales, la operación falla con el mensaje de git.
 
 ## Estructura
@@ -71,6 +80,7 @@ app/
   preload.js       puente seguro (contextIsolation) hacia la interfaz
   views/index.html
   renderer/        interfaz: app.js, graph.js, diff.js, conflict.js, history.js,
-                   rebase.js, palette.js, undo.js, settings.js, icons.js, util.js
+                   rebase.js, palette.js, undo.js, settings.js, lfs.js, worktrees.js,
+                   workspaces.js, icons.js, util.js
   styles.css
 ```

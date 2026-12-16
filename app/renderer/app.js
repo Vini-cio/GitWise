@@ -22,6 +22,8 @@ const S = {
     gh: null, // estado de GitHub CLI para el repo
     prs: null,
     submodules: [],
+    lfs: null,
+    worktrees: [],
     refreshing: false,
 }
 
@@ -90,6 +92,7 @@ async function showWelcome() {
     S.snap = null
     document.title = 'GitWise'
     $('#repo').classList.add('hidden')
+    hideWorkspace()
     $('#welcome').classList.remove('hidden')
     Tabs.save()
     renderTabs()
@@ -97,6 +100,7 @@ async function showWelcome() {
 }
 
 async function renderRecent() {
+    renderWorkspaceCards()
     const list = $('#recent-list')
     const q = $('#recent-filter').value.trim().toLowerCase()
     const recent = (await call('app:recent')).filter((r) => !q || r.toLowerCase().includes(q))
@@ -141,12 +145,15 @@ async function openRepo(dir) {
         Tabs.save()
         renderTabs()
         $('#welcome').classList.add('hidden')
+        hideWorkspace()
         $('#repo').classList.remove('hidden')
         showCenter('graph')
         if (changed) {
             S.gh = null
             S.prs = null
             S.submodules = []
+            S.lfs = null
+            S.worktrees = []
         }
         await refresh()
         updateUndoButtons()
@@ -167,6 +174,7 @@ async function loadExtras() {
         if (repo !== S.repo) return
         S.submodules = subs
     } catch { S.submodules = [] }
+    await loadLfs(repo)
     try {
         S.gh = await call('repo:gh-status', repo)
         if (repo !== S.repo) return
@@ -232,7 +240,7 @@ async function refresh({ quiet = false } = {}) {
     S.refreshing = true
     const repo = S.repo
     try {
-        const snap = await call('repo:snapshot', repo, { limit: S.limit })
+        const [snap] = await Promise.all([call('repo:snapshot', repo, { limit: S.limit }), loadWorktrees(repo)])
         if (repo !== S.repo) return
         S.snap = snap
         const st = snap.status
@@ -431,7 +439,7 @@ function renderSidebar() {
     const locals = refs.local.filter((b) => match(b.name)).map((b) => ({ ...b, display: b.name }))
     section('local', 'branch', 'Ramas locales', refs.local.length, renderTree(groupByFolder(locals), 'local', (b) =>
         h(`div.sb-item.branch${b.current ? '.current' : ''}`, {
-            title: b.upstream ? `${b.name} → ${b.upstream}\nDoble clic para hacer checkout` : `${b.name} (sin publicar)\nDoble clic para hacer checkout`,
+            title: `${b.upstream ? `${b.name} → ${b.upstream}` : `${b.name} (sin publicar)`}${worktreeOfBranch(b.name) ? `\nAbierta en el worktree ${worktreeOfBranch(b.name).path}\nDoble clic para abrirlo` : '\nDoble clic para hacer checkout'}`,
             onclick: () => selectCommit(b.hash, true),
             ondblclick: () => checkoutBranch(b.name),
             oncontextmenu: (e) => { e.preventDefault(); localBranchMenu(b) },
@@ -440,7 +448,8 @@ function renderSidebar() {
         h('span.name', { text: b.display }),
         b.ahead ? h('span.badge.ahead', { text: `↑${b.ahead}` }) : null,
         b.behind ? h('span.badge.behind', { text: `↓${b.behind}` }) : null,
-        b.gone ? h('span.badge.gone', { text: 'gone', title: 'La rama remota ya no existe' }) : null)),
+        b.gone ? h('span.badge.gone', { text: 'gone', title: 'La rama remota ya no existe' }) : null,
+        worktreeOfBranch(b.name) ? h('span.badge.wt', { html: iconSvg('worktree', 11), title: 'Abierta en otro worktree' }) : null)),
     h('button.sb-add', { title: 'Nueva rama', html: iconSvg('plus', 14), onclick: (e) => { e.stopPropagation(); newBranchDialog() } }))
 
     // Remotos
@@ -522,6 +531,12 @@ function renderSidebar() {
         labels[m.state] ? h(`span.badge.${m.state === 'uninitialized' ? 'gone' : 'behind'}`, { text: labels[m.state] }) : null)),
         h('button.sb-add', { title: 'Actualizar submódulos', html: iconSvg('fetch', 14), onclick: (e) => { e.stopPropagation(); updateSubmodules() } }))
     }
+
+    // Worktrees (solo si hay más de uno)
+    worktreeSidebarSection(section, match)
+
+    // Git LFS (solo si el repositorio lo usa)
+    lfsSidebarSection(section, match)
     box.scrollTop = keepScroll
 }
 
@@ -1045,9 +1060,12 @@ async function workingFileMenu(f, staged) {
         { id: 'history', label: 'Historial del archivo', enabled: f.code !== '?' },
         { id: 'blame', label: 'Blame', enabled: f.code !== '?' && f.code !== 'D' },
         { type: 'separator' },
+        { id: 'lfs', label: 'Guardar con Git LFS…', enabled: f.code !== 'D' },
+        { type: 'separator' },
         { id: 'copy', label: 'Copiar ruta' },
         { id: 'reveal', label: 'Abrir archivo' })
     const id = await contextMenu(items)
+    if (id === 'lfs') lfsTrackFileDialog(f.path)
     if (id === 'stage') act('Preparando…', () => call('repo:stage', S.repo, [f.path]))
     if (id === 'unstage') act('Quitando…', () => call('repo:unstage', S.repo, [f.path]))
     if (id === 'discard') discardFiles([f.path])
@@ -1059,6 +1077,11 @@ async function workingFileMenu(f, staged) {
 
 async function checkoutBranch(name) {
     if (name === currentBranch()) return
+    const wt = worktreeOfBranch(name)
+    if (wt) {
+        if (await confirmBox(`${name} está abierta en otro worktree`, `${wt.path}\n\nGit no permite tener la misma rama en dos carpetas a la vez. ¿Abrir ese worktree en una pestaña?`, { ok: 'Abrir worktree' })) openWorktree(wt)
+        return
+    }
     act(`Checkout ${name}…`, () => call('repo:checkout', S.repo, name), { success: `Ahora estás en ${name}`, undo: { kind: 'checkout', label: `checkout ${name}` } })
 }
 
@@ -1113,6 +1136,9 @@ async function localBranchMenu(b) {
         { id: 'pr', label: 'Crear pull request en GitHub', enabled: isCur && !!(S.gh && S.gh.authed) },
         { type: 'separator' },
         { id: 'branch', label: `Crear rama desde ${b.name}…` },
+        worktreeOfBranch(b.name)
+            ? { id: 'wt-open', label: 'Abrir su worktree' }
+            : { id: 'wt-new', label: 'Abrir en un worktree nuevo…', enabled: !isCur },
         { id: 'rename', label: 'Renombrar…' },
         { id: 'copy', label: 'Copiar nombre' },
     ]
@@ -1128,6 +1154,8 @@ async function localBranchMenu(b) {
     if (id === 'pull') doPull()
     if (id === 'pr') prCreate()
     if (id === 'branch') newBranchDialog(b.name)
+    if (id === 'wt-new') newWorktreeDialog(b.name)
+    if (id === 'wt-open') openWorktree(worktreeOfBranch(b.name))
     if (id === 'rename') {
         const v = await form({ title: 'Renombrar rama', fields: [{ name: 'to', label: 'Nuevo nombre', value: b.name, required: true }], ok: 'Renombrar' })
         const to = v && v.to.trim()
@@ -1581,6 +1609,10 @@ const ACTIONS = {
     prs: () => S.repo && prsAction(),
     'pr-create': () => S.repo && prCreate(),
     'submodules-update': () => S.repo && updateSubmodules(),
+    lfs: () => S.repo && lfsDialog(),
+    'worktree-new': () => S.repo && newWorktreeDialog(),
+    'workspace-new': () => workspaceDialog(),
+    'workspace-add': () => S.repo && addCurrentRepoToWorkspace(),
     palette: () => openPalette(),
     search: () => { if (S.repo) { closeCenter(); $('#commit-search').focus(); $('#commit-search').select() } },
     theme: () => toggleTheme(),

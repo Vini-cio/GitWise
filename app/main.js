@@ -80,6 +80,7 @@ async function buildMenu() {
                 { label: 'Nuevo repositorio…', accelerator: 'CmdOrCtrl+N', click: () => send('init') },
                 { label: 'Clonar repositorio…', accelerator: 'CmdOrCtrl+Shift+C', click: () => send('clone') },
                 { label: 'Abrir repositorio…', accelerator: 'CmdOrCtrl+O', click: () => send('open') },
+                { label: 'Nuevo espacio de trabajo…', click: () => send('workspace-new') },
                 {
                     label: 'Recientes',
                     submenu: recent.length
@@ -111,6 +112,8 @@ async function buildMenu() {
                 { label: 'Añadir remoto…', click: () => send('add-remote') },
                 { label: 'Pull requests de GitHub', click: () => send('prs') },
                 { label: 'Actualizar submódulos', click: () => send('submodules-update') },
+                { label: 'Nuevo worktree…', click: () => send('worktree-new') },
+                { label: 'Git LFS…', click: () => send('lfs') },
                 { label: 'Perfil de git (nombre y email)…', click: () => send('profile') },
                 { label: 'Abrir en Finder / Explorador', click: () => send('reveal') },
                 { label: 'Abrir terminal aquí', click: () => send('terminal') },
@@ -307,6 +310,17 @@ function registerIpc() {
     handle('repo:submodule-update', (e, repo) => git.submoduleUpdate(repo, progress(e)))
     handle('repo:get-profile', (_e, repo) => git.getProfile(repo))
     handle('repo:set-profile', (_e, repo, opts) => git.setProfile(repo, opts))
+    handle('repo:summary', (_e, dir) => git.repoSummary(dir))
+    handle('repo:pull-ff', (e, repo) => git.pullFfOnly(repo, progress(e)))
+    handle('repo:worktrees', (_e, repo) => git.worktrees(repo))
+    handle('repo:worktree-add', (_e, repo, opts) => git.worktreeAdd(repo, opts))
+    handle('repo:worktree-remove', (_e, repo, dir, force) => git.worktreeRemove(repo, dir, force))
+    handle('repo:worktree-prune', (_e, repo) => git.worktreePrune(repo))
+    handle('repo:lfs-info', (_e, repo) => git.lfsInfo(repo))
+    handle('repo:lfs-install', (_e, repo) => git.lfsInstall(repo))
+    handle('repo:lfs-track', (_e, repo, pattern) => git.lfsTrack(repo, pattern))
+    handle('repo:lfs-untrack', (_e, repo, pattern) => git.lfsUntrack(repo, pattern))
+    handle('repo:lfs-pull', (e, repo) => git.lfsPull(repo, progress(e)))
     handle('repo:gh-status', (_e, repo) => git.ghAvailable(repo))
     handle('repo:gh-prs', (_e, repo) => git.ghPrList(repo))
     handle('repo:gh-pr-checkout', (_e, repo, n) => git.ghPrCheckout(repo, n))

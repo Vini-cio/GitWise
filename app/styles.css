@@ -737,3 +737,78 @@ label.check { display: flex; align-items: center; gap: 7px; font-size: 12px; col
     border-radius: 50%; animation: spin .7s linear infinite; flex-shrink: 0;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- Git LFS ---------- */
+.sb-item.warn { color: var(--orange); }
+.sb-item .name.mono { font-family: var(--mono); font-size: 12px; }
+.lfs-callout { display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }
+.lfs-callout > span { color: var(--accent-text); flex-shrink: 0; margin-top: 1px; }
+.lfs-callout.warn { background: var(--orange-soft); }
+.lfs-callout.warn > span { color: var(--orange); }
+.lfs-callout p { margin: 4px 0 10px; color: var(--text-2); }
+.lfs-callout .hint { text-align: left; margin: -4px 0 10px; }
+.lfs-version { text-align: left !important; margin: 0 !important; font-family: var(--mono); }
+.lfs-list { display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: 8px; overflow: auto; max-height: 220px; }
+.lfs-list.files { max-height: 260px; }
+.lfs-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--border-soft); min-height: 34px; }
+.lfs-row:last-child { border-bottom: none; }
+.lfs-row .mono { font-family: var(--mono); font-size: 12.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lfs-row small { color: var(--muted); white-space: nowrap; }
+.lfs-row .ok { color: var(--green); display: flex; }
+.lfs-row .missing { color: var(--orange); display: flex; }
+.lfs-empty { padding: 12px; color: var(--faint); font-style: italic; font-size: 12.5px; }
+.lfs-add { display: flex; gap: 6px; }
+.lfs-add input { flex: 1; font-family: var(--mono); }
+.lfs-missing { color: var(--orange); text-transform: none; letter-spacing: 0; }
+
+/* ---------- Worktrees ---------- */
+.sb-item.worktree .wt-branch { color: var(--faint); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; margin-left: auto; padding-left: 6px; }
+.sb-item.worktree.current .name { color: var(--text); font-weight: 600; }
+.badge.wt { display: inline-flex; align-items: center; color: var(--purple); background: var(--purple-soft); }
+.badge.main { background: var(--surface-3); color: var(--muted); }
+
+/* ---------- Espacios de trabajo ---------- */
+.ws-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 28px; }
+.ws-card {
+    display: flex; align-items: center; gap: 12px; padding: 12px 14px; text-align: left; white-space: normal;
+    border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); justify-content: flex-start;
+}
+.ws-card:hover { border-color: var(--selected-border); background: var(--surface); }
+.ws-card.add { border-style: dashed; background: transparent; }
+.ws-card.add .card-ico { background: transparent; border: 1px dashed var(--border); }
+.ws-card-text { display: flex; flex-direction: column; min-width: 0; }
+.ws-card-text b { font-size: 13.5px; }
+.ws-card-text small { color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#workspace { overflow: auto; background: var(--bg); }
+.ws-box { width: 1100px; max-width: 94vw; margin: 0 auto; padding: 28px 0 40px; }
+.ws-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+.ws-title { display: flex; align-items: center; gap: 12px; }
+.ws-title h2 { margin: 0; font-size: 20px; }
+.ws-title small { display: block; margin-top: 2px; }
+.ws-back svg { transform: rotate(180deg); }
+.ws-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ws-table { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+.ws-row {
+    display: grid; grid-template-columns: minmax(180px, 1.6fr) minmax(110px, 1fr) 120px 120px minmax(160px, 1.6fr) minmax(110px, 1fr);
+    gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--border-soft); cursor: pointer; min-height: 54px;
+}
+.ws-row:last-child { border-bottom: none; }
+.ws-row:hover:not(.ws-headrow) { background: var(--hover); }
+.ws-row > span { min-width: 0; }
+.ws-headrow { cursor: default; min-height: 0; padding-top: 8px; padding-bottom: 8px; background: var(--surface-2); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.ws-row.missing { opacity: .65; cursor: default; }
+.ws-name { display: flex; align-items: center; gap: 10px; }
+.ws-name > span:last-child { min-width: 0; }
+.ws-name b { display: block; font-weight: 600; }
+.ws-name small, .ws-last small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.ws-branch { font-family: var(--mono); font-size: 12px; color: var(--accent-text); display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-branch.detached { color: var(--orange); }
+.ws-clean { color: var(--green); display: flex; align-items: center; gap: 4px; font-size: 12px; }
+.ws-sync { display: flex; gap: 4px; align-items: center; }
+.ws-last span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-state { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-state .err, .ws-row .err { color: var(--red); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-size: 12px; }
+.ws-state .ok { color: var(--green); display: flex; align-items: center; gap: 4px; }
+.ws-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 50px; color: var(--muted); }
+.ws-row > .badge, .ws-row > .ws-clean { justify-self: start; }

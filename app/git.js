@@ -694,6 +694,137 @@ async function submodules(repo) {
 }
 const submoduleUpdate = (repo, onProgress) => runStreaming(repo, ['submodule', 'update', '--init', '--recursive', '--progress'], onProgress)
 
+// ---------- Espacios de trabajo: resumen rápido de un repositorio ----------
+
+async function repoSummary(dir) {
+    if (!await exists(dir)) return { path: dir, missing: true }
+    const { stdout } = await run(dir, ['status', '--porcelain=v2', '--branch', '-z'])
+    const out = { path: dir, branch: null, detached: false, upstream: null, ahead: 0, behind: 0, changes: 0, conflicts: 0, last: null }
+    const entries = stdout.split('\0')
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]
+        if (entry.startsWith('# branch.head ')) {
+            const b = entry.slice(14)
+            if (b === '(detached)') out.detached = true
+            else out.branch = b
+        } else if (entry.startsWith('# branch.upstream ')) out.upstream = entry.slice(18)
+        else if (entry.startsWith('# branch.ab ')) {
+            const m = /\+(\d+) -(\d+)/.exec(entry)
+            if (m) { out.ahead = +m[1]; out.behind = +m[2] }
+        } else if (/^[12?u] /.test(entry)) {
+            out.changes++
+            if (entry.startsWith('u ')) out.conflicts++
+            if (entry.startsWith('2 ')) i++ // la ruta original del renombrado va en el campo siguiente
+        }
+    }
+    const log = await run(dir, ['log', '-1', `--format=%s${SEP}%ct${SEP}%an`], { okCodes: [0, 128] })
+    if (log.code === 0 && log.stdout.trim()) {
+        const [subject, time, author] = log.stdout.trim().split(SEP)
+        out.last = { subject, time: +time, author }
+    }
+    return out
+}
+const pullFfOnly = (repo, onProgress) => runStreaming(repo, ['pull', '--ff-only', '--progress'], onProgress)
+
+// ---------- Worktrees ----------
+
+async function realpathSafe(p) {
+    try { return await fs.realpath(p) } catch { return path.resolve(p) }
+}
+
+async function worktrees(repo) {
+    const { stdout } = await run(repo, ['worktree', 'list', '--porcelain'], { okCodes: [0, 128] }).catch(() => ({ stdout: '' }))
+    const here = await realpathSafe(repo)
+    const list = []
+    let cur = null
+    for (const line of stdout.split('\n')) {
+        if (line.startsWith('worktree ')) { cur = { path: line.slice(9), head: null, branch: null, detached: false, bare: false, locked: false, prunable: false }; list.push(cur); continue }
+        if (!cur) continue
+        if (line.startsWith('HEAD ')) cur.head = line.slice(5)
+        else if (line.startsWith('branch ')) cur.branch = line.slice(7).replace(/^refs\/heads\//, '')
+        else if (line === 'detached') cur.detached = true
+        else if (line === 'bare') cur.bare = true
+        else if (line.startsWith('locked')) cur.locked = true
+        else if (line.startsWith('prunable')) cur.prunable = true
+    }
+    for (const [i, w] of list.entries()) {
+        w.main = i === 0
+        w.current = (await realpathSafe(w.path)) === here
+        w.name = path.basename(w.path)
+    }
+    return list
+}
+
+// Carpeta por defecto: junto al repo principal, "<repo>-<rama>".
+async function defaultWorktreePath(repo, branch) {
+    const list = await worktrees(repo)
+    const main = list[0] ? list[0].path : repo
+    const slug = String(branch || 'worktree').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '')
+    let target = path.join(path.dirname(main), `${path.basename(main)}-${slug}`)
+    for (let n = 2; await exists(target); n++) target = path.join(path.dirname(main), `${path.basename(main)}-${slug}-${n}`)
+    return target
+}
+
+async function worktreeAdd(repo, { dir, branch, newBranch, base }) {
+    const target = dir || await defaultWorktreePath(repo, newBranch || branch)
+    const args = newBranch
+        ? ['worktree', 'add', '-b', newBranch, target, base || 'HEAD']
+        : ['worktree', 'add', target, branch]
+    await run(repo, args)
+    return target
+}
+const worktreeRemove = (repo, dir, force) => run(repo, ['worktree', 'remove', ...(force ? ['--force'] : []), dir])
+const worktreePrune = (repo) => run(repo, ['worktree', 'prune'])
+
+// ---------- Git LFS ----------
+
+// Lee los patrones con filter=lfs de los .gitattributes versionados, sin necesitar git-lfs.
+async function lfsPatternsFromAttributes(repo) {
+    const { stdout } = await run(repo, ['ls-files', '-z', '--', '.gitattributes', '*/.gitattributes'], { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
+    const files = stdout.split('\0').filter(Boolean)
+    if (!files.includes('.gitattributes') && await exists(path.join(repo, '.gitattributes'))) files.unshift('.gitattributes')
+    const out = []
+    for (const f of files) {
+        let text = ''
+        try { text = await fs.readFile(path.join(repo, f), 'utf8') } catch { continue }
+        for (const line of text.split(/\r?\n/)) {
+            const t = line.trim()
+            if (!t || t.startsWith('#') || !/\bfilter=lfs\b/.test(t)) continue
+            out.push({ pattern: t.split(/\s+/)[0], file: f })
+        }
+    }
+    return out
+}
+
+async function lfsInfo(repo) {
+    let version = null
+    try { version = (await run(repo, ['lfs', 'version'])).stdout.trim() } catch { /* sin git-lfs */ }
+    const patterns = await lfsPatternsFromAttributes(repo)
+    const info = { installed: !!version, version, patterns, used: patterns.length > 0, files: [], hooks: false }
+    if (!version) return info
+    const hook = await run(repo, ['config', '--get', 'filter.lfs.process'], { okCodes: [0, 1] })
+    info.hooks = !!hook.stdout.trim()
+    if (info.used) {
+        const { stdout } = await run(repo, ['lfs', 'ls-files', '-l'], { okCodes: [0, 2] }).catch(() => ({ stdout: '' }))
+        info.files = stdout.split('\n').filter(Boolean).map((l) => {
+            const m = /^([0-9a-f]+) ([*-]) (.+)$/.exec(l)
+            return m && { oid: m[1], downloaded: m[2] === '*', path: m[3] }
+        }).filter(Boolean)
+    }
+    return info
+}
+
+const lfsInstall = (repo) => run(repo, ['lfs', 'install', '--local'])
+async function lfsTrack(repo, pattern) {
+    await run(repo, ['lfs', 'track', '--', pattern])
+    await run(repo, ['add', '--', '.gitattributes'])
+}
+async function lfsUntrack(repo, pattern) {
+    await run(repo, ['lfs', 'untrack', '--', pattern])
+    await run(repo, ['add', '--', '.gitattributes'])
+}
+const lfsPull = (repo, onProgress) => runStreaming(repo, ['lfs', 'pull'], onProgress)
+
 // ---------- Configuración / perfil ----------
 
 async function getProfile(repo) {
@@ -751,5 +882,5 @@ module.exports = {
     stashSave, stashApply, stashPop, stashDrop, fetchAll, pull, push, addRemote, clone, init,
     conflictInfo, resolveWithContent, resolveWithSide, flowConfig, flowInit, flowStart, flowFinish,
     fileLog, blame, rebaseCommits, interactiveRebase, resetKeep, resetSoft, branchAt, forceDeleteBranch,
-    submodules, submoduleUpdate, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
+    submodules, submoduleUpdate, repoSummary, pullFfOnly, worktrees, worktreeAdd, worktreeRemove, worktreePrune, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
 }
