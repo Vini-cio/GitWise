@@ -43,7 +43,9 @@ function createWindow() {
         minWidth: 980,
         minHeight: 600,
         title: 'GitWise',
-        backgroundColor: '#1b1e24',
+        backgroundColor: '#15171c',
+        // En macOS la barra de pestañas hace de barra de título (con los semáforos integrados).
+        ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 13 } } : {}),
         icon: path.join(__dirname, 'assets', 'git.png'),
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
@@ -95,6 +97,8 @@ async function buildMenu() {
             label: 'Repositorio',
             submenu: [
                 { label: 'Actualizar', accelerator: 'CmdOrCtrl+R', click: () => send('refresh') },
+                { label: 'Deshacer última acción git', click: () => send('undo') },
+                { label: 'Rehacer acción git', click: () => send('redo') },
                 { type: 'separator' },
                 { label: 'Fetch', accelerator: 'CmdOrCtrl+Shift+F', click: () => send('fetch') },
                 { label: 'Pull', accelerator: 'CmdOrCtrl+Shift+L', click: () => send('pull') },
@@ -105,6 +109,9 @@ async function buildMenu() {
                 { label: 'Pop stash', click: () => send('pop') },
                 { type: 'separator' },
                 { label: 'Añadir remoto…', click: () => send('add-remote') },
+                { label: 'Pull requests de GitHub', click: () => send('prs') },
+                { label: 'Actualizar submódulos', click: () => send('submodules-update') },
+                { label: 'Perfil de git (nombre y email)…', click: () => send('profile') },
                 { label: 'Abrir en Finder / Explorador', click: () => send('reveal') },
                 { label: 'Abrir terminal aquí', click: () => send('terminal') },
             ],
@@ -124,6 +131,11 @@ async function buildMenu() {
         {
             label: 'Ver',
             submenu: [
+                { label: 'Paleta de comandos…', accelerator: 'CmdOrCtrl+K', click: () => send('palette') },
+                { label: 'Buscar commits', accelerator: 'CmdOrCtrl+F', click: () => send('search') },
+                { label: 'Cambiar tema claro/oscuro', click: () => send('theme') },
+                { label: 'Preferencias…', accelerator: 'CmdOrCtrl+,', click: () => send('settings') },
+                { type: 'separator' },
                 { role: 'reload', label: 'Recargar interfaz', accelerator: 'CmdOrCtrl+Shift+R' },
                 { role: 'toggleDevTools', label: 'Herramientas de desarrollo' },
                 { type: 'separator' },
@@ -232,6 +244,7 @@ function registerIpc() {
     // Lectura
     handle('repo:snapshot', (_e, repo, opts) => git.snapshot(repo, opts))
     handle('repo:status', (_e, repo) => git.status(repo))
+    handle('repo:head', (_e, repo) => git.headInfo(repo))
     handle('repo:commit-details', (_e, repo, hash) => git.commitDetails(repo, hash))
     handle('repo:diff', (_e, repo, opts) => git.diffFile(repo, opts))
 
@@ -276,6 +289,29 @@ function registerIpc() {
     handle('repo:conflict-info', (_e, repo, file) => git.conflictInfo(repo, file))
     handle('repo:resolve-content', (_e, repo, file, content) => git.resolveWithContent(repo, file, content))
     handle('repo:resolve-side', (_e, repo, file, side) => git.resolveWithSide(repo, file, side))
+
+    // Historial, blame y rebase interactivo
+    handle('repo:file-log', (_e, repo, file) => git.fileLog(repo, file))
+    handle('repo:blame', (_e, repo, file, rev) => git.blame(repo, file, rev))
+    handle('repo:rebase-commits', (_e, repo, hash) => git.rebaseCommits(repo, hash))
+    handle('repo:interactive-rebase', (_e, repo, opts) => git.interactiveRebase(repo, opts))
+
+    // Deshacer / rehacer
+    handle('repo:reset-keep', (_e, repo, hash) => git.resetKeep(repo, hash))
+    handle('repo:reset-soft', (_e, repo, hash) => git.resetSoft(repo, hash))
+    handle('repo:branch-at', (_e, repo, name, hash) => git.branchAt(repo, name, hash))
+    handle('repo:force-delete-branch', (_e, repo, name) => git.forceDeleteBranch(repo, name))
+
+    // Submódulos, perfil y GitHub
+    handle('repo:submodules', (_e, repo) => git.submodules(repo))
+    handle('repo:submodule-update', (e, repo) => git.submoduleUpdate(repo, progress(e)))
+    handle('repo:get-profile', (_e, repo) => git.getProfile(repo))
+    handle('repo:set-profile', (_e, repo, opts) => git.setProfile(repo, opts))
+    handle('repo:gh-status', (_e, repo) => git.ghAvailable(repo))
+    handle('repo:gh-prs', (_e, repo) => git.ghPrList(repo))
+    handle('repo:gh-pr-checkout', (_e, repo, n) => git.ghPrCheckout(repo, n))
+    handle('repo:gh-pr-create', (_e, repo) => git.ghPrCreateWeb(repo))
+    handle('repo:gh-repo-web', (_e, repo) => git.ghRepoView(repo))
 
     // Git flow
     handle('flow:config', (_e, repo) => git.flowConfig(repo))
