@@ -20,7 +20,11 @@ Cliente git visual, libre y gratuito, inspirado en GitKraken. Sirve para gestion
     <td><img src="docs/screenshots/repo-claro.png" alt="Tema claro"><br><b>Tema claro</b>, además del oscuro y el del sistema.</td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/bienvenida.png" alt="Pantalla de bienvenida" width="60%"><br><b>Bienvenida</b> con repositorios recientes.</td>
+    <td><img src="docs/screenshots/espacio-de-trabajo.png" alt="Espacio de trabajo"><br><b>Espacios de trabajo</b>: el estado de varios repos de un vistazo, con fetch y pull de todos a la vez.</td>
+    <td><img src="docs/screenshots/worktrees.png" alt="Worktrees"><br><b>Worktrees</b>: varias ramas abiertas a la vez, cada una en su carpeta.</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/bienvenida.png" alt="Pantalla de bienvenida" width="60%"><br><b>Bienvenida</b> con espacios de trabajo y repositorios recientes.</td>
   </tr>
 </table>
 
