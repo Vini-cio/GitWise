@@ -2,6 +2,28 @@
 
 Cliente git visual, libre y gratuito, inspirado en GitKraken. Sirve para gestionar repositorios, ver el historial como grafo, preparar cambios, resolver conflictos y trabajar con Git Flow sin tocar la terminal.
 
+![GitWise: grafo de commits, ramas y cambios pendientes](docs/screenshots/repo-oscuro.png)
+
+## Capturas
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/conflicto.png" alt="Resolver conflictos"><br><b>Resolver conflictos</b>: eliges bloques de cada rama y editas el resultado.</td>
+    <td width="50%"><img src="docs/screenshots/rebase.png" alt="Rebase interactivo"><br><b>Rebase interactivo</b>: arrastra para reordenar y elige pick, reword, squash, fixup o drop.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/diff.png" alt="Diff de un commit"><br><b>Diffs</b> en línea o lado a lado, de cualquier commit o de tus cambios.</td>
+    <td><img src="docs/screenshots/blame.png" alt="Blame de un archivo"><br><b>Blame</b>: quién cambió cada línea; clic para ir a su commit.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/paleta.png" alt="Paleta de comandos"><br><b>Paleta de comandos</b> (⌘K / Ctrl+K) para cualquier acción, rama o repositorio.</td>
+    <td><img src="docs/screenshots/repo-claro.png" alt="Tema claro"><br><b>Tema claro</b>, además del oscuro y el del sistema.</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/bienvenida.png" alt="Pantalla de bienvenida" width="60%"><br><b>Bienvenida</b> con repositorios recientes.</td>
+  </tr>
+</table>
+
 ## Funciones
 
 - **Repositorios**: abrir, clonar (con progreso), crear (`git init`) y lista de recientes.
