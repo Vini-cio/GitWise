@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Los runners macOS de GitHub suelen no tener capacidad y cancelan el job tras
+        # quedarse en cola. macOS solo se construye al publicar un tag v* o a mano
+        # (workflow_dispatch); en PRs y pushes normales, solo Windows y Linux.
+        os: ${{ fromJSON((github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && '["macos-latest","windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    # Si macOS falla o GitHub lo cancela, el workflow no se marca como fallido.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Dependencias de empaquetado (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fakeroot dpkg
+
+      - run: npm ci
+
+      - name: Comprobar sintaxis
+        shell: bash
+        run: |
+          for f in app/*.js app/renderer/*.js; do
+            node --check "$f"
+          done
+
+      - name: Generar instaladores
+        run: npm run make
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gitwise-${{ runner.os }}
+          path: out/make/**/*
+          if-no-files-found: error

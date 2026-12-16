@@ -1,0 +1,12 @@
+# Dependencias y builds
+node_modules/
+out/
+dist/
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+npm-debug.log*

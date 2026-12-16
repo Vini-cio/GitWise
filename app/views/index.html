@@ -1,30 +1,105 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 
 <head>
     <meta charset="UTF-8">
-    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
+    <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
     <title>GitWise</title>
-    <link rel="stylesheet" href="./app/styles.css">
+    <link rel="stylesheet" href="../styles.css">
 </head>
 
 <body>
-    <table>
-        <tr class="main-header">
-            <th colspan="6">Encabezado Principal</th>
-        </tr>
-        <tr>
-            <th>Columna 1</th>
-            <th>Columna 2</th>
-            <th>Columna 3</th>
-            <th>Columna 4</th>
-            <th>Columna 5</th>
-            <th>Columna 6</th>
-        </tr>
-    </table>
+    <!-- Pantalla de bienvenida -->
+    <section id="welcome" class="screen">
+        <div class="welcome-box">
+            <div class="brand">
+                <img src="../assets/git.png" alt="" width="56" height="56">
+                <div>
+                    <h1>GitWise</h1>
+                    <p class="muted">Cliente git visual, libre y gratuito</p>
+                </div>
+            </div>
+            <div class="welcome-actions">
+                <button class="big" data-action="open"><span class="ico">📂</span>Abrir repositorio<small>Una carpeta con git</small></button>
+                <button class="big" data-action="clone"><span class="ico">⤓</span>Clonar<small>Desde una URL</small></button>
+                <button class="big" data-action="init"><span class="ico">✚</span>Nuevo repositorio<small>git init en una carpeta</small></button>
+            </div>
+            <h3>Recientes</h3>
+            <ul id="recent-list" class="recent-list"></ul>
+            <p id="git-version" class="muted small"></p>
+        </div>
+    </section>
 
-    <script src="./app/renderer.js"></script>
+    <!-- Pantalla de repositorio -->
+    <section id="repo" class="screen hidden">
+        <header class="toolbar">
+            <div class="tb-left">
+                <button class="tb-btn" data-action="close" title="Cerrar repositorio">⌂</button>
+                <div class="repo-title">
+                    <span id="repo-name"></span>
+                    <span id="repo-branch" class="branch-chip"></span>
+                </div>
+            </div>
+            <div class="tb-center">
+                <button class="tb-btn" data-action="fetch" title="Fetch de todos los remotos"><span>⟳</span>Fetch</button>
+                <button class="tb-btn" data-action="pull" title="Pull"><span>↓</span>Pull<b id="behind-count" class="count"></b></button>
+                <button class="tb-btn" data-action="push" title="Push"><span>↑</span>Push<b id="ahead-count" class="count"></b></button>
+                <div class="tb-sep"></div>
+                <button class="tb-btn" data-action="branch" title="Nueva rama"><span>⑂</span>Rama</button>
+                <button class="tb-btn" data-action="stash" title="Guardar cambios en stash"><span>⊟</span>Stash</button>
+                <button class="tb-btn" data-action="pop" title="Aplicar y borrar el último stash"><span>⊞</span>Pop</button>
+                <div class="tb-sep"></div>
+                <button class="tb-btn" data-action="flow-menu" title="Git Flow"><span>⇶</span>Flow</button>
+            </div>
+            <div class="tb-right">
+                <button class="tb-btn" data-action="terminal" title="Abrir terminal"><span>›_</span></button>
+                <button class="tb-btn" data-action="reveal" title="Abrir carpeta"><span>📁</span></button>
+                <button class="tb-btn" data-action="refresh" title="Actualizar"><span>↻</span></button>
+            </div>
+        </header>
+
+        <div id="op-banner" class="op-banner hidden"></div>
+
+        <div class="workspace">
+            <aside class="sidebar">
+                <input id="sidebar-filter" class="filter" placeholder="Filtrar ramas, tags…" spellcheck="false">
+                <div id="sidebar-content"></div>
+            </aside>
+
+            <main class="center">
+                <div id="graph-view" class="graph-view">
+                    <div class="graph-header">
+                        <div class="col-refs">Rama / Tag</div>
+                        <div class="col-graph">Gráfico</div>
+                        <div class="col-msg">Mensaje del commit</div>
+                        <div class="col-author">Autor</div>
+                        <div class="col-date">Fecha</div>
+                    </div>
+                    <div id="graph-scroll" class="graph-scroll">
+                        <div id="graph-body" class="graph-body"></div>
+                    </div>
+                </div>
+                <div id="diff-view" class="diff-view hidden"></div>
+                <div id="conflict-view" class="conflict-view hidden"></div>
+            </main>
+
+            <aside id="panel" class="panel"></aside>
+        </div>
+    </section>
+
+    <div id="modal-root"></div>
+    <div id="toasts"></div>
+    <div id="busy" class="busy hidden">
+        <div class="spinner"></div>
+        <div id="busy-text">Trabajando…</div>
+    </div>
+
+    <script src="../renderer/util.js"></script>
+    <script src="../renderer/graph.js"></script>
+    <script src="../renderer/diff.js"></script>
+    <script src="../renderer/conflict.js"></script>
+    <script src="../renderer/app.js"></script>
 </body>
 
 </html>
