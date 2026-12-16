@@ -1,0 +1,41 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Dependencias de empaquetado (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot dpkg
+
+      - run: npm ci
+
+      - name: Comprobar sintaxis
+        run: node -e "for (const f of require('fs').readdirSync('app/renderer')) require('child_process').execFileSync(process.execPath, ['--check', 'app/renderer/' + f], { stdio: 'inherit' })" && node --check app/main.js && node --check app/git.js && node --check app/preload.js
+
+      - name: Generar instaladores
+        run: npm run make
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gitwise-${{ runner.os }}
+          path: out/make/**/*
+          if-no-files-found: error
