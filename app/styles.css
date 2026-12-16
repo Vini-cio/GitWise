@@ -737,3 +737,26 @@ label.check { display: flex; align-items: center; gap: 7px; font-size: 12px; col
     border-radius: 50%; animation: spin .7s linear infinite; flex-shrink: 0;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- Git LFS ---------- */
+.sb-item.warn { color: var(--orange); }
+.sb-item .name.mono { font-family: var(--mono); font-size: 12px; }
+.lfs-callout { display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }
+.lfs-callout > span { color: var(--accent-text); flex-shrink: 0; margin-top: 1px; }
+.lfs-callout.warn { background: var(--orange-soft); }
+.lfs-callout.warn > span { color: var(--orange); }
+.lfs-callout p { margin: 4px 0 10px; color: var(--text-2); }
+.lfs-callout .hint { text-align: left; margin: -4px 0 10px; }
+.lfs-version { text-align: left !important; margin: 0 !important; font-family: var(--mono); }
+.lfs-list { display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: 8px; overflow: auto; max-height: 220px; }
+.lfs-list.files { max-height: 260px; }
+.lfs-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--border-soft); min-height: 34px; }
+.lfs-row:last-child { border-bottom: none; }
+.lfs-row .mono { font-family: var(--mono); font-size: 12.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lfs-row small { color: var(--muted); white-space: nowrap; }
+.lfs-row .ok { color: var(--green); display: flex; }
+.lfs-row .missing { color: var(--orange); display: flex; }
+.lfs-empty { padding: 12px; color: var(--faint); font-style: italic; font-size: 12.5px; }
+.lfs-add { display: flex; gap: 6px; }
+.lfs-add input { flex: 1; font-family: var(--mono); }
+.lfs-missing { color: var(--orange); text-transform: none; letter-spacing: 0; }

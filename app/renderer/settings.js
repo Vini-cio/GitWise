@@ -83,13 +83,16 @@ async function profileDialog() {
 }
 
 let currentProfile = null
+const profileWarned = new Set()
+
 async function loadProfile() {
     try {
         const p = await gitwise.call('repo:get-profile', S.repo)
         currentProfile = { name: p.localName || p.globalName, email: p.localEmail || p.globalEmail, local: !!(p.localName || p.localEmail) }
     } catch { currentProfile = null }
     updateStatusBar()
-    if (S.repo && currentProfile && !currentProfile.name) {
+    if (S.repo && currentProfile && !currentProfile.name && !profileWarned.has(S.repo)) {
+        profileWarned.add(S.repo)
         toast('Configura tu nombre y email de git para poder hacer commits (barra inferior → perfil).', 'warn', 9000)
     }
 }

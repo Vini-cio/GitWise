@@ -694,6 +694,55 @@ async function submodules(repo) {
 }
 const submoduleUpdate = (repo, onProgress) => runStreaming(repo, ['submodule', 'update', '--init', '--recursive', '--progress'], onProgress)
 
+// ---------- Git LFS ----------
+
+// Lee los patrones con filter=lfs de los .gitattributes versionados, sin necesitar git-lfs.
+async function lfsPatternsFromAttributes(repo) {
+    const { stdout } = await run(repo, ['ls-files', '-z', '--', '.gitattributes', '*/.gitattributes'], { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
+    const files = stdout.split('\0').filter(Boolean)
+    if (!files.includes('.gitattributes') && await exists(path.join(repo, '.gitattributes'))) files.unshift('.gitattributes')
+    const out = []
+    for (const f of files) {
+        let text = ''
+        try { text = await fs.readFile(path.join(repo, f), 'utf8') } catch { continue }
+        for (const line of text.split(/\r?\n/)) {
+            const t = line.trim()
+            if (!t || t.startsWith('#') || !/\bfilter=lfs\b/.test(t)) continue
+            out.push({ pattern: t.split(/\s+/)[0], file: f })
+        }
+    }
+    return out
+}
+
+async function lfsInfo(repo) {
+    let version = null
+    try { version = (await run(repo, ['lfs', 'version'])).stdout.trim() } catch { /* sin git-lfs */ }
+    const patterns = await lfsPatternsFromAttributes(repo)
+    const info = { installed: !!version, version, patterns, used: patterns.length > 0, files: [], hooks: false }
+    if (!version) return info
+    const hook = await run(repo, ['config', '--get', 'filter.lfs.process'], { okCodes: [0, 1] })
+    info.hooks = !!hook.stdout.trim()
+    if (info.used) {
+        const { stdout } = await run(repo, ['lfs', 'ls-files', '-l'], { okCodes: [0, 2] }).catch(() => ({ stdout: '' }))
+        info.files = stdout.split('\n').filter(Boolean).map((l) => {
+            const m = /^([0-9a-f]+) ([*-]) (.+)$/.exec(l)
+            return m && { oid: m[1], downloaded: m[2] === '*', path: m[3] }
+        }).filter(Boolean)
+    }
+    return info
+}
+
+const lfsInstall = (repo) => run(repo, ['lfs', 'install', '--local'])
+async function lfsTrack(repo, pattern) {
+    await run(repo, ['lfs', 'track', '--', pattern])
+    await run(repo, ['add', '--', '.gitattributes'])
+}
+async function lfsUntrack(repo, pattern) {
+    await run(repo, ['lfs', 'untrack', '--', pattern])
+    await run(repo, ['add', '--', '.gitattributes'])
+}
+const lfsPull = (repo, onProgress) => runStreaming(repo, ['lfs', 'pull'], onProgress)
+
 // ---------- Configuración / perfil ----------
 
 async function getProfile(repo) {
@@ -751,5 +800,5 @@ module.exports = {
     stashSave, stashApply, stashPop, stashDrop, fetchAll, pull, push, addRemote, clone, init,
     conflictInfo, resolveWithContent, resolveWithSide, flowConfig, flowInit, flowStart, flowFinish,
     fileLog, blame, rebaseCommits, interactiveRebase, resetKeep, resetSoft, branchAt, forceDeleteBranch,
-    submodules, submoduleUpdate, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
+    submodules, submoduleUpdate, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
 }

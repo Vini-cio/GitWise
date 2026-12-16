@@ -22,6 +22,7 @@ const S = {
     gh: null, // estado de GitHub CLI para el repo
     prs: null,
     submodules: [],
+    lfs: null,
     refreshing: false,
 }
 
@@ -147,6 +148,7 @@ async function openRepo(dir) {
             S.gh = null
             S.prs = null
             S.submodules = []
+            S.lfs = null
         }
         await refresh()
         updateUndoButtons()
@@ -167,6 +169,7 @@ async function loadExtras() {
         if (repo !== S.repo) return
         S.submodules = subs
     } catch { S.submodules = [] }
+    await loadLfs(repo)
     try {
         S.gh = await call('repo:gh-status', repo)
         if (repo !== S.repo) return
@@ -522,6 +525,9 @@ function renderSidebar() {
         labels[m.state] ? h(`span.badge.${m.state === 'uninitialized' ? 'gone' : 'behind'}`, { text: labels[m.state] }) : null)),
         h('button.sb-add', { title: 'Actualizar submódulos', html: iconSvg('fetch', 14), onclick: (e) => { e.stopPropagation(); updateSubmodules() } }))
     }
+
+    // Git LFS (solo si el repositorio lo usa)
+    lfsSidebarSection(section, match)
     box.scrollTop = keepScroll
 }
 
@@ -1045,9 +1051,12 @@ async function workingFileMenu(f, staged) {
         { id: 'history', label: 'Historial del archivo', enabled: f.code !== '?' },
         { id: 'blame', label: 'Blame', enabled: f.code !== '?' && f.code !== 'D' },
         { type: 'separator' },
+        { id: 'lfs', label: 'Guardar con Git LFS…', enabled: f.code !== 'D' },
+        { type: 'separator' },
         { id: 'copy', label: 'Copiar ruta' },
         { id: 'reveal', label: 'Abrir archivo' })
     const id = await contextMenu(items)
+    if (id === 'lfs') lfsTrackFileDialog(f.path)
     if (id === 'stage') act('Preparando…', () => call('repo:stage', S.repo, [f.path]))
     if (id === 'unstage') act('Quitando…', () => call('repo:unstage', S.repo, [f.path]))
     if (id === 'discard') discardFiles([f.path])
@@ -1581,6 +1590,7 @@ const ACTIONS = {
     prs: () => S.repo && prsAction(),
     'pr-create': () => S.repo && prCreate(),
     'submodules-update': () => S.repo && updateSubmodules(),
+    lfs: () => S.repo && lfsDialog(),
     palette: () => openPalette(),
     search: () => { if (S.repo) { closeCenter(); $('#commit-search').focus(); $('#commit-search').select() } },
     theme: () => toggleTheme(),

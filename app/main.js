@@ -111,6 +111,7 @@ async function buildMenu() {
                 { label: 'Añadir remoto…', click: () => send('add-remote') },
                 { label: 'Pull requests de GitHub', click: () => send('prs') },
                 { label: 'Actualizar submódulos', click: () => send('submodules-update') },
+                { label: 'Git LFS…', click: () => send('lfs') },
                 { label: 'Perfil de git (nombre y email)…', click: () => send('profile') },
                 { label: 'Abrir en Finder / Explorador', click: () => send('reveal') },
                 { label: 'Abrir terminal aquí', click: () => send('terminal') },
@@ -307,6 +308,11 @@ function registerIpc() {
     handle('repo:submodule-update', (e, repo) => git.submoduleUpdate(repo, progress(e)))
     handle('repo:get-profile', (_e, repo) => git.getProfile(repo))
     handle('repo:set-profile', (_e, repo, opts) => git.setProfile(repo, opts))
+    handle('repo:lfs-info', (_e, repo) => git.lfsInfo(repo))
+    handle('repo:lfs-install', (_e, repo) => git.lfsInstall(repo))
+    handle('repo:lfs-track', (_e, repo, pattern) => git.lfsTrack(repo, pattern))
+    handle('repo:lfs-untrack', (_e, repo, pattern) => git.lfsUntrack(repo, pattern))
+    handle('repo:lfs-pull', (e, repo) => git.lfsPull(repo, progress(e)))
     handle('repo:gh-status', (_e, repo) => git.ghAvailable(repo))
     handle('repo:gh-prs', (_e, repo) => git.ghPrList(repo))
     handle('repo:gh-pr-checkout', (_e, repo, n) => git.ghPrCheckout(repo, n))

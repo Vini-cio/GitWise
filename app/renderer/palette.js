@@ -45,6 +45,7 @@ async function paletteItems(mode) {
             a('Pull requests de GitHub', 'pr', () => ACTIONS.prs())
             a('Crear pull request en GitHub', 'github', () => ACTIONS['pr-create']())
             a('Actualizar submódulos', 'layers', () => ACTIONS['submodules-update']())
+            a('Git LFS: archivos grandes…', 'database', () => ACTIONS.lfs())
             a('Añadir remoto…', 'cloud', () => ACTIONS['add-remote']())
             a('Abrir terminal aquí', 'terminal', () => ACTIONS.terminal())
             a('Abrir carpeta del repositorio', 'folder', () => ACTIONS.reveal())
