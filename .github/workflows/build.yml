@@ -29,7 +29,11 @@ jobs:
       - run: npm ci
 
       - name: Comprobar sintaxis
-        run: node -e "for (const f of require('fs').readdirSync('app/renderer')) require('child_process').execFileSync(process.execPath, ['--check', 'app/renderer/' + f], { stdio: 'inherit' })" && node --check app/main.js && node --check app/git.js && node --check app/preload.js
+        shell: bash
+        run: |
+          for f in app/*.js app/renderer/*.js; do
+            node --check "$f"
+          done
 
       - name: Generar instaladores
         run: npm run make
