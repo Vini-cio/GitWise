@@ -694,6 +694,56 @@ async function submodules(repo) {
 }
 const submoduleUpdate = (repo, onProgress) => runStreaming(repo, ['submodule', 'update', '--init', '--recursive', '--progress'], onProgress)
 
+// ---------- Worktrees ----------
+
+async function realpathSafe(p) {
+    try { return await fs.realpath(p) } catch { return path.resolve(p) }
+}
+
+async function worktrees(repo) {
+    const { stdout } = await run(repo, ['worktree', 'list', '--porcelain'], { okCodes: [0, 128] }).catch(() => ({ stdout: '' }))
+    const here = await realpathSafe(repo)
+    const list = []
+    let cur = null
+    for (const line of stdout.split('\n')) {
+        if (line.startsWith('worktree ')) { cur = { path: line.slice(9), head: null, branch: null, detached: false, bare: false, locked: false, prunable: false }; list.push(cur); continue }
+        if (!cur) continue
+        if (line.startsWith('HEAD ')) cur.head = line.slice(5)
+        else if (line.startsWith('branch ')) cur.branch = line.slice(7).replace(/^refs\/heads\//, '')
+        else if (line === 'detached') cur.detached = true
+        else if (line === 'bare') cur.bare = true
+        else if (line.startsWith('locked')) cur.locked = true
+        else if (line.startsWith('prunable')) cur.prunable = true
+    }
+    for (const [i, w] of list.entries()) {
+        w.main = i === 0
+        w.current = (await realpathSafe(w.path)) === here
+        w.name = path.basename(w.path)
+    }
+    return list
+}
+
+// Carpeta por defecto: junto al repo principal, "<repo>-<rama>".
+async function defaultWorktreePath(repo, branch) {
+    const list = await worktrees(repo)
+    const main = list[0] ? list[0].path : repo
+    const slug = String(branch || 'worktree').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '')
+    let target = path.join(path.dirname(main), `${path.basename(main)}-${slug}`)
+    for (let n = 2; await exists(target); n++) target = path.join(path.dirname(main), `${path.basename(main)}-${slug}-${n}`)
+    return target
+}
+
+async function worktreeAdd(repo, { dir, branch, newBranch, base }) {
+    const target = dir || await defaultWorktreePath(repo, newBranch || branch)
+    const args = newBranch
+        ? ['worktree', 'add', '-b', newBranch, target, base || 'HEAD']
+        : ['worktree', 'add', target, branch]
+    await run(repo, args)
+    return target
+}
+const worktreeRemove = (repo, dir, force) => run(repo, ['worktree', 'remove', ...(force ? ['--force'] : []), dir])
+const worktreePrune = (repo) => run(repo, ['worktree', 'prune'])
+
 // ---------- Git LFS ----------
 
 // Lee los patrones con filter=lfs de los .gitattributes versionados, sin necesitar git-lfs.
@@ -800,5 +850,5 @@ module.exports = {
     stashSave, stashApply, stashPop, stashDrop, fetchAll, pull, push, addRemote, clone, init,
     conflictInfo, resolveWithContent, resolveWithSide, flowConfig, flowInit, flowStart, flowFinish,
     fileLog, blame, rebaseCommits, interactiveRebase, resetKeep, resetSoft, branchAt, forceDeleteBranch,
-    submodules, submoduleUpdate, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
+    submodules, submoduleUpdate, worktrees, worktreeAdd, worktreeRemove, worktreePrune, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
 }

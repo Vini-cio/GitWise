@@ -760,3 +760,9 @@ label.check { display: flex; align-items: center; gap: 7px; font-size: 12px; col
 .lfs-add { display: flex; gap: 6px; }
 .lfs-add input { flex: 1; font-family: var(--mono); }
 .lfs-missing { color: var(--orange); text-transform: none; letter-spacing: 0; }
+
+/* ---------- Worktrees ---------- */
+.sb-item.worktree .wt-branch { color: var(--faint); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; margin-left: auto; padding-left: 6px; }
+.sb-item.worktree.current .name { color: var(--text); font-weight: 600; }
+.badge.wt { display: inline-flex; align-items: center; color: var(--purple); background: var(--purple-soft); }
+.badge.main { background: var(--surface-3); color: var(--muted); }
