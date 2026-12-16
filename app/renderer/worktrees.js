@@ -23,9 +23,9 @@ function worktreeSidebarSection(section, match) {
         oncontextmenu: (e) => { e.preventDefault(); worktreeMenu(w) },
     },
     h('span.ico', { html: iconSvg(w.current ? 'check' : 'worktree', 14) }),
-    h('span.name', { text: w.name }),
-    h('span.wt-branch', { text: w.branch || (w.head ? w.head.slice(0, 7) : '') }),
-    w.main ? h('span.badge.main', { text: 'principal' }) : null,
+    h('span.name', { text: w.branch || `HEAD ${w.head ? w.head.slice(0, 7) : ''}` }),
+    h('span.wt-folder', { text: w.name }),
+    w.main && !w.current ? h('span.badge.main', { text: 'principal' }) : null,
     w.prunable ? h('span.badge.gone', { text: 'no existe', title: 'La carpeta ya no existe. Clic derecho → Limpiar.' }) : null,
     w.locked ? h('span.badge.behind', { text: 'bloqueado' }) : null))
     section('worktrees', 'worktree', 'Worktrees', list.length, items,
