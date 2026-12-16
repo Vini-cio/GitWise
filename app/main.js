@@ -80,6 +80,7 @@ async function buildMenu() {
                 { label: 'Nuevo repositorio…', accelerator: 'CmdOrCtrl+N', click: () => send('init') },
                 { label: 'Clonar repositorio…', accelerator: 'CmdOrCtrl+Shift+C', click: () => send('clone') },
                 { label: 'Abrir repositorio…', accelerator: 'CmdOrCtrl+O', click: () => send('open') },
+                { label: 'Nuevo espacio de trabajo…', click: () => send('workspace-new') },
                 {
                     label: 'Recientes',
                     submenu: recent.length
@@ -309,6 +310,8 @@ function registerIpc() {
     handle('repo:submodule-update', (e, repo) => git.submoduleUpdate(repo, progress(e)))
     handle('repo:get-profile', (_e, repo) => git.getProfile(repo))
     handle('repo:set-profile', (_e, repo, opts) => git.setProfile(repo, opts))
+    handle('repo:summary', (_e, dir) => git.repoSummary(dir))
+    handle('repo:pull-ff', (e, repo) => git.pullFfOnly(repo, progress(e)))
     handle('repo:worktrees', (_e, repo) => git.worktrees(repo))
     handle('repo:worktree-add', (_e, repo, opts) => git.worktreeAdd(repo, opts))
     handle('repo:worktree-remove', (_e, repo, dir, force) => git.worktreeRemove(repo, dir, force))

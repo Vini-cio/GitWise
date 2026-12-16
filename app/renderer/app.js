@@ -92,6 +92,7 @@ async function showWelcome() {
     S.snap = null
     document.title = 'GitWise'
     $('#repo').classList.add('hidden')
+    hideWorkspace()
     $('#welcome').classList.remove('hidden')
     Tabs.save()
     renderTabs()
@@ -99,6 +100,7 @@ async function showWelcome() {
 }
 
 async function renderRecent() {
+    renderWorkspaceCards()
     const list = $('#recent-list')
     const q = $('#recent-filter').value.trim().toLowerCase()
     const recent = (await call('app:recent')).filter((r) => !q || r.toLowerCase().includes(q))
@@ -143,6 +145,7 @@ async function openRepo(dir) {
         Tabs.save()
         renderTabs()
         $('#welcome').classList.add('hidden')
+        hideWorkspace()
         $('#repo').classList.remove('hidden')
         showCenter('graph')
         if (changed) {
@@ -1608,6 +1611,8 @@ const ACTIONS = {
     'submodules-update': () => S.repo && updateSubmodules(),
     lfs: () => S.repo && lfsDialog(),
     'worktree-new': () => S.repo && newWorktreeDialog(),
+    'workspace-new': () => workspaceDialog(),
+    'workspace-add': () => S.repo && addCurrentRepoToWorkspace(),
     palette: () => openPalette(),
     search: () => { if (S.repo) { closeCenter(); $('#commit-search').focus(); $('#commit-search').select() } },
     theme: () => toggleTheme(),

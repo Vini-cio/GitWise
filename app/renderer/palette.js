@@ -28,6 +28,7 @@ async function paletteItems(mode) {
         a('Abrir repositorio…', 'folder', () => ACTIONS.open(), { hint: '⌘O' })
         a('Clonar repositorio…', 'clone', () => ACTIONS.clone())
         a('Nuevo repositorio…', 'folder-plus', () => ACTIONS.init(), { hint: '⌘N' })
+        a('Nuevo espacio de trabajo…', 'workspace', () => ACTIONS['workspace-new']())
         if (inRepo) {
             a('Fetch', 'fetch', () => ACTIONS.fetch())
             a('Pull', 'pull', () => ACTIONS.pull())
@@ -45,6 +46,7 @@ async function paletteItems(mode) {
             a('Pull requests de GitHub', 'pr', () => ACTIONS.prs())
             a('Crear pull request en GitHub', 'github', () => ACTIONS['pr-create']())
             a('Actualizar submódulos', 'layers', () => ACTIONS['submodules-update']())
+            a('Añadir este repositorio a un espacio de trabajo…', 'workspace', () => ACTIONS['workspace-add']())
             a('Nuevo worktree…', 'worktree', () => ACTIONS['worktree-new']())
             a('Git LFS: archivos grandes…', 'database', () => ACTIONS.lfs())
             a('Añadir remoto…', 'cloud', () => ACTIONS['add-remote']())
@@ -68,6 +70,9 @@ async function paletteItems(mode) {
         }
     }
     if (mode !== 'branches') {
+        for (const w of Workspaces.list) {
+            items.push({ group: 'Espacios de trabajo', label: w.name, detail: `${w.repos.length} repositorio(s)`, icon: 'workspace', run: () => showWorkspace(w.id) })
+        }
         for (const r of await gitwise.call('app:recent')) {
             if (r === S.repo) continue
             items.push({ group: 'Repositorios recientes', label: r.split(/[\\/]/).pop(), detail: r, icon: 'folder', run: () => openRepo(r) })

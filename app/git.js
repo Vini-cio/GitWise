@@ -694,6 +694,38 @@ async function submodules(repo) {
 }
 const submoduleUpdate = (repo, onProgress) => runStreaming(repo, ['submodule', 'update', '--init', '--recursive', '--progress'], onProgress)
 
+// ---------- Espacios de trabajo: resumen rápido de un repositorio ----------
+
+async function repoSummary(dir) {
+    if (!await exists(dir)) return { path: dir, missing: true }
+    const { stdout } = await run(dir, ['status', '--porcelain=v2', '--branch', '-z'])
+    const out = { path: dir, branch: null, detached: false, upstream: null, ahead: 0, behind: 0, changes: 0, conflicts: 0, last: null }
+    const entries = stdout.split('\0')
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]
+        if (entry.startsWith('# branch.head ')) {
+            const b = entry.slice(14)
+            if (b === '(detached)') out.detached = true
+            else out.branch = b
+        } else if (entry.startsWith('# branch.upstream ')) out.upstream = entry.slice(18)
+        else if (entry.startsWith('# branch.ab ')) {
+            const m = /\+(\d+) -(\d+)/.exec(entry)
+            if (m) { out.ahead = +m[1]; out.behind = +m[2] }
+        } else if (/^[12?u] /.test(entry)) {
+            out.changes++
+            if (entry.startsWith('u ')) out.conflicts++
+            if (entry.startsWith('2 ')) i++ // la ruta original del renombrado va en el campo siguiente
+        }
+    }
+    const log = await run(dir, ['log', '-1', `--format=%s${SEP}%ct${SEP}%an`], { okCodes: [0, 128] })
+    if (log.code === 0 && log.stdout.trim()) {
+        const [subject, time, author] = log.stdout.trim().split(SEP)
+        out.last = { subject, time: +time, author }
+    }
+    return out
+}
+const pullFfOnly = (repo, onProgress) => runStreaming(repo, ['pull', '--ff-only', '--progress'], onProgress)
+
 // ---------- Worktrees ----------
 
 async function realpathSafe(p) {
@@ -850,5 +882,5 @@ module.exports = {
     stashSave, stashApply, stashPop, stashDrop, fetchAll, pull, push, addRemote, clone, init,
     conflictInfo, resolveWithContent, resolveWithSide, flowConfig, flowInit, flowStart, flowFinish,
     fileLog, blame, rebaseCommits, interactiveRebase, resetKeep, resetSoft, branchAt, forceDeleteBranch,
-    submodules, submoduleUpdate, worktrees, worktreeAdd, worktreeRemove, worktreePrune, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
+    submodules, submoduleUpdate, repoSummary, pullFfOnly, worktrees, worktreeAdd, worktreeRemove, worktreePrune, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
 }

@@ -46,6 +46,10 @@
                 </button>
             </div>
             <div class="recent-head">
+                <h3>Espacios de trabajo</h3>
+            </div>
+            <div id="ws-list" class="ws-list"></div>
+            <div class="recent-head">
                 <h3>Recientes</h3>
                 <input id="recent-filter" class="search-input small" placeholder="Filtrar…" spellcheck="false">
             </div>
@@ -54,6 +58,14 @@
                 <span id="git-version" class="muted small"></span>
                 <span class="muted small">Pulsa <kbd>⌘K</kbd> para buscar cualquier acción</span>
             </div>
+        </div>
+    </section>
+
+    <!-- Espacio de trabajo: varios repositorios a la vez -->
+    <section id="workspace" class="screen hidden">
+        <div class="ws-box">
+            <div id="ws-head" class="ws-head"></div>
+            <div id="ws-table" class="ws-table"></div>
         </div>
     </section>
 
@@ -164,6 +176,7 @@
     <script src="../renderer/settings.js"></script>
     <script src="../renderer/lfs.js"></script>
     <script src="../renderer/worktrees.js"></script>
+    <script src="../renderer/workspaces.js"></script>
     <script src="../renderer/app.js"></script>
 </body>
 
