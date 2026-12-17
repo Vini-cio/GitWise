@@ -41,10 +41,16 @@ function scheduleAutoFetch() {
     if (!minutes) return
     autoFetchTimer = setInterval(async () => {
         if (!S.repo || !S.snap || !S.snap.remotes.length || document.hidden) return
+        const behind = () => { const c = S.snap && S.snap.refs.local.find((b) => b.current); return c ? { name: c.name, upstream: c.upstream, n: c.behind } : null }
+        const before = behind()
         try {
             await gitwise.call('repo:fetch', S.repo)
             markFetched()
-            refresh({ quiet: true })
+            await refresh({ quiet: true })
+            const after = behind()
+            if (before && after && after.name === before.name && after.n > before.n) {
+                notify(`${S.snap.name}: ${after.n - before.n} commit(s) nuevo(s)`, `${after.upstream} tiene cambios que no tienes en ${after.name}.`)
+            }
         } catch { /* silencioso: sin red o sin credenciales */ }
     }, minutes * 60 * 1000)
 }
@@ -58,7 +64,11 @@ function markFetched() {
 
 async function profileDialog() {
     let p
-    try { p = await gitwise.call('repo:get-profile', S.repo) } catch (e) { return toastError(e) }
+    let sig
+    try {
+        p = await gitwise.call('repo:get-profile', S.repo)
+        sig = await gitwise.call('repo:get-signing', S.repo)
+    } catch (e) { return toastError(e) }
     const fields = [
         { type: 'section', label: 'Global (todos los repositorios)' },
         { name: 'globalName', label: 'Nombre', value: p.globalName, placeholder: 'Ana García' },
@@ -72,11 +82,24 @@ async function profileDialog() {
             { name: 'localEmail', label: 'Email', value: p.localEmail },
         )
     }
-    const v = await form({ title: 'Perfil de git', message: 'El nombre y el email aparecen como autor de tus commits.', fields, ok: 'Guardar', width: 480 })
+    fields.push(
+        { type: 'section', label: 'Firma de commits (global)' },
+        { name: 'sign', label: 'Firmar los commits', type: 'checkbox', value: sig.sign },
+        { name: 'signTags', label: 'Firmar los tags anotados', type: 'checkbox', value: sig.signTags },
+        {
+            name: 'format', label: 'Tipo de clave', type: 'select', value: sig.format,
+            options: [{ value: 'openpgp', label: 'GPG (OpenPGP)' }, { value: 'ssh', label: 'SSH' }, { value: 'x509', label: 'X.509 (gpgsm)' }],
+        },
+        { name: 'key', label: 'Clave', value: sig.key, placeholder: 'ID de la clave GPG o ruta a la clave pública SSH (~/.ssh/id_ed25519.pub)' },
+        { type: 'note', label: 'GitHub y GitLab marcan como "Verified" los commits firmados si subes allí la misma clave.' },
+    )
+    const v = await form({ title: 'Perfil de git', message: 'El nombre y el email aparecen como autor de tus commits.', fields, ok: 'Guardar', width: 520 })
     if (!v) return
+    if (v.sign && !v.key.trim() && v.format === 'ssh') return toast('Para firmar con SSH indica la ruta de tu clave pública.', 'warn')
     try {
         await gitwise.call('repo:set-profile', S.repo, { scope: 'global', name: v.globalName.trim(), email: v.globalEmail.trim() })
         if (S.repo) await gitwise.call('repo:set-profile', S.repo, { scope: 'local', name: v.localName.trim(), email: v.localEmail.trim() })
+        await gitwise.call('repo:set-signing', S.repo, { scope: 'global', sign: v.sign, signTags: v.signTags, format: v.format, key: v.key.trim() })
         toast('Perfil guardado', 'success')
         loadProfile()
     } catch (e) { toastError(e) }
@@ -127,6 +150,11 @@ async function settingsDialog() {
                 name: 'limit', label: 'Commits a cargar al abrir', type: 'select', value: String(Prefs.get('limit', 1500)),
                 options: ['500', '1500', '5000', '20000'].map((n) => ({ value: n, label: n })),
             },
+            { name: 'avatars', label: 'Mostrar fotos de los autores (Gravatar y GitHub)', type: 'checkbox', value: Prefs.get('avatars', true) },
+            { type: 'section', label: 'Comportamiento' },
+            { name: 'watch', label: 'Actualizar al momento cuando cambian los archivos', type: 'checkbox', value: Prefs.get('watch', true) },
+            { name: 'notify', label: 'Avisos del sistema (operaciones largas y commits nuevos en el remoto)', type: 'checkbox', value: Prefs.get('notify', true) },
+            { name: 'checkUpdates', label: 'Avisar cuando haya una versión nueva de GitWise', type: 'checkbox', value: Prefs.get('checkUpdates', true) },
         ],
         ok: 'Guardar',
     })
@@ -138,6 +166,13 @@ async function settingsDialog() {
     localStorage.setItem('pullMode', v.pullMode)
     Prefs.set('autoFetch', +v.autoFetch)
     scheduleAutoFetch()
+    const avatarsChanged = v.avatars !== Prefs.get('avatars', true)
+    Prefs.set('avatars', v.avatars)
+    Prefs.set('watch', v.watch)
+    Prefs.set('notify', v.notify)
+    Prefs.set('checkUpdates', v.checkUpdates)
+    if (S.repo) gitwise.call('app:watch', v.watch ? S.repo : null).catch(() => {})
+    if (avatarsChanged && S.snap) renderGraph()
     const newLimit = +v.limit
     if (newLimit !== Prefs.get('limit', 1500)) {
         Prefs.set('limit', newLimit)

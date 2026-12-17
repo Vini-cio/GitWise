@@ -60,9 +60,9 @@ function avatarColor(seed) {
 
 const TOAST_ICONS = { info: 'info', success: 'check-circle', error: 'x-circle', warn: 'alert' }
 
-function toast(message, type = 'info', ms = 4500) {
-    const el = h(`div.toast.${type}`, {}, h('span.toast-ico', { html: iconSvg(TOAST_ICONS[type] || 'info', 18) }), h('div.toast-msg', { text: message }))
-    el.addEventListener('click', () => el.remove())
+function toast(message, type = 'info', ms = 4500, { onclick } = {}) {
+    const el = h(`div.toast.${type}${onclick ? '.clickable' : ''}`, {}, h('span.toast-ico', { html: iconSvg(TOAST_ICONS[type] || 'info', 18) }), h('div.toast-msg', { text: message }))
+    el.addEventListener('click', () => { el.remove(); if (onclick) onclick() })
     $('#toasts').append(el)
     if (ms) setTimeout(() => el.remove(), ms)
 }

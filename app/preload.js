@@ -2,7 +2,7 @@
 // La interfaz no tiene acceso a Node: solo puede llamar a los canales permitidos.
 const { contextBridge, ipcRenderer } = require('electron')
 
-const ALLOWED = /^(app|repo|flow):[a-z-]+$/
+const ALLOWED = /^(app|repo|flow):[a-z0-9-]+$/
 
 contextBridge.exposeInMainWorld('gitwise', {
     async call(channel, ...args) {
@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('gitwise', {
     },
     onFocus(cb) {
         ipcRenderer.on('window-focus', () => cb())
+    },
+    onRepoChanged(cb) {
+        ipcRenderer.on('repo-changed', (_e, repo) => cb(repo))
     },
     platform: process.platform,
 })

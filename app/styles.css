@@ -814,3 +814,54 @@ label.check { display: flex; align-items: center; gap: 7px; font-size: 12px; col
 .ws-row > .badge, .ws-row > .ws-clean { justify-self: start; }
 .sb-item.worktree .name { flex: 0 1 auto; max-width: 62%; }
 .sb-item.worktree .wt-folder { min-width: 0; flex: 1 1 0; text-align: right; }
+
+/* ---------- Avatares con foto ---------- */
+.avatar { position: relative; overflow: hidden; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+
+/* ---------- Diff: líneas elegidas, palabras cambiadas e imágenes ---------- */
+.diff-table td.ln[data-sel] { cursor: pointer; user-select: none; }
+.diff-table td.ln[data-sel]:hover { box-shadow: inset 3px 0 0 var(--accent); }
+.diff-table tr.line-picked td.ln[data-sel] { background: var(--accent); color: #fff; }
+.diff-table mark { background: transparent; color: inherit; border-radius: 3px; }
+.diff-table tr.add mark, .diff-table td.add mark { background: color-mix(in srgb, var(--green) 32%, transparent); }
+.diff-table tr.del mark, .diff-table td.del mark { background: color-mix(in srgb, var(--red) 32%, transparent); }
+.line-bar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--accent-soft); font-size: 12px; }
+.line-bar > span { margin-right: auto; color: var(--accent-text); font-weight: 600; }
+.image-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; }
+.image-pane { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+.image-title { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.image-pane img { max-width: 100%; max-height: 60vh; object-fit: contain; border: 1px solid var(--border); border-radius: 6px;
+    background: repeating-conic-gradient(var(--hover) 0% 25%, transparent 0% 50%) 50% / 16px 16px; }
+.image-missing { padding: 40px; color: var(--muted); border: 1px dashed var(--border); border-radius: 6px; width: 100%; text-align: center; }
+
+/* ---------- Grafo: commits sin publicar, bisect y arrastrar ramas ---------- */
+.outgoing-mark { display: inline-flex; color: var(--accent); margin-right: 5px; vertical-align: -1px; }
+.pill.bisect-bad { background: var(--red-soft); color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
+.pill.bisect-good { background: var(--green-soft); color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, transparent); }
+.pill[draggable="true"], .sb-item[draggable="true"] { cursor: grab; }
+.drop-over { outline: 2px dashed var(--accent); outline-offset: 1px; }
+body.dragging-branch .pill.local, body.dragging-branch .sb-item.branch { transition: outline-color .1s; }
+
+/* ---------- Firma ---------- */
+.sig-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 1px 7px; border-radius: 10px; margin-left: auto; }
+.sig-badge.ok { background: var(--green-soft); color: var(--green); }
+.sig-badge.warn { background: var(--yellow-soft); color: var(--yellow); }
+.sig-badge.bad { background: var(--red-soft); color: var(--red); }
+
+/* ---------- Reflog ---------- */
+.reflog-list { padding: 6px 0; }
+.reflog-row { display: flex; align-items: center; gap: 12px; padding: 7px 16px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.reflog-row:hover { background: var(--hover); }
+.reflog-row.selected { background: var(--accent-soft); }
+.reflog-kind { flex: 0 0 96px; font-size: 11px; font-weight: 600; color: var(--accent-text); text-transform: uppercase; letter-spacing: .03em; }
+.reflog-main { flex: 1; min-width: 0; }
+.reflog-action, .reflog-main .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reflog-time { flex: 0 0 90px; text-align: right; }
+
+.toast.clickable { cursor: pointer; }
+
+/* Cabeceras largas (comparar, reflog): el texto se recorta y los botones no saltan de línea. */
+.view-header { flex-wrap: nowrap; }
+.view-title > span.muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.view-actions { flex-shrink: 0; }

@@ -245,10 +245,11 @@ async function log(repo, { limit = 1500 } = {}) {
 }
 
 async function snapshot(repo, opts) {
-    const [head, st, rf, stash, op, rem, commits] = await Promise.all([
+    const [head, st, rf, stash, op, rem, commits, bisect, out] = await Promise.all([
         headInfo(repo), status(repo), refs(repo), stashes(repo), operationState(repo), remotes(repo), log(repo, opts),
+        bisectState(repo), outgoing(repo),
     ])
-    return { repo, name: path.basename(repo), head, status: st, refs: rf, stashes: stash, operation: op, remotes: rem, commits }
+    return { repo, name: path.basename(repo), head, status: st, refs: rf, stashes: stash, operation: op, remotes: rem, commits, bisect, outgoing: out }
 }
 
 // ---------- Commits y diffs ----------
@@ -281,20 +282,21 @@ async function commitDetails(repo, hash) {
     }
 }
 
-async function diffFile(repo, { file, kind, hash, parent, orig }) {
+async function diffFile(repo, { file, kind, hash, parent, orig, ignoreWs }) {
+    const ws = ignoreWs ? ['-w'] : []
     let args
     if (kind === 'staged') {
-        args = ['diff', '--cached', '-M', '--', file]
+        args = ['diff', ...ws, '--cached', '-M', '--', file]
         if (orig) args.push(orig)
     } else if (kind === 'unstaged') {
-        args = ['diff', '--', file]
+        args = ['diff', ...ws, '--', file]
     } else if (kind === 'untracked') {
         const r = await run(repo, ['diff', '--no-index', '--', '/dev/null', file], { okCodes: [0, 1] })
         return r.stdout
     } else if (kind === 'commit') {
         args = parent
-            ? ['diff', '-M', parent, hash, '--', file]
-            : ['show', '--format=', hash, '--', file]
+            ? ['diff', ...ws, '-M', parent, hash, '--', file]
+            : ['show', ...ws, '--format=', hash, '--', file]
         if (parent && orig) args.push(orig)
     } else {
         throw new Error('Tipo de diff desconocido')
@@ -340,9 +342,10 @@ async function lastCommitMessage(repo) {
     return stdout.trim()
 }
 
-async function commit(repo, { message, amend }) {
+async function commit(repo, { message, amend, noVerify }) {
     const args = ['commit', '-F', '-']
     if (amend) args.push('--amend')
+    if (noVerify) args.push('--no-verify')
     return run(repo, args, { input: message })
 }
 
@@ -874,6 +877,315 @@ const ghPrCheckout = (repo, number) => run(repo, ['pr', 'checkout', String(numbe
 const ghPrCreateWeb = (repo) => run(repo, ['pr', 'create', '--web'], { bin: 'gh' })
 const ghRepoView = (repo) => run(repo, ['repo', 'view', '--web'], { bin: 'gh' })
 
+// ---------- Reflog ----------
+
+async function reflog(repo, { limit = 300 } = {}) {
+    const fmt = ['%H', '%gd', '%gs', '%s'].join(SEP)
+    const r = await run(repo, ['reflog', 'show', '--date=unix', `-n${limit}`, `--format=${fmt}`, 'HEAD'], { okCodes: [0, 128] })
+    if (r.code !== 0) return []
+    return r.stdout.split('\n').filter(Boolean).map((l) => {
+        const [hash, selector, action, subject] = l.split(SEP)
+        const m = /@\{(\d+)\}/.exec(selector)
+        return { hash, selector, time: m ? +m[1] : 0, action, subject }
+    })
+}
+
+// ---------- Firma de commits (GPG / SSH) ----------
+
+async function getSigning(repo) {
+    const get = async (key) => {
+        const r = await run(repo || process.cwd(), ['config', '--get', key], { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
+        return r.stdout.trim()
+    }
+    return {
+        sign: (await get('commit.gpgsign')) === 'true',
+        signTags: (await get('tag.gpgsign')) === 'true',
+        format: (await get('gpg.format')) || 'openpgp',
+        key: await get('user.signingkey'),
+    }
+}
+
+async function setSigning(repo, { scope = 'global', sign, signTags, format, key }) {
+    const cwd = scope === 'local' ? repo : (repo || process.cwd())
+    const set = (k, val) => (val === '' || val === null || val === undefined)
+        ? run(cwd, ['config', `--${scope}`, '--unset', k], { okCodes: [0, 5] })
+        : run(cwd, ['config', `--${scope}`, k, String(val)])
+    await set('commit.gpgsign', sign ? 'true' : 'false')
+    await set('tag.gpgsign', signTags ? 'true' : 'false')
+    await set('gpg.format', format === 'openpgp' ? '' : format)
+    await set('user.signingkey', key)
+}
+
+// Estado de la firma de un commit: G buena, U buena sin confianza, B mala, N sin firma…
+async function signatureStatus(repo, hash) {
+    const r = await run(repo, ['log', '-1', `--format=%G?${SEP}%GS${SEP}%GK`, hash], { okCodes: [0, 128] }).catch(() => null)
+    if (!r || r.code !== 0) return { status: 'N' }
+    const [status, signer, key] = r.stdout.trim().split(SEP)
+    return { status: status || 'N', signer: signer || '', key: key || '' }
+}
+
+// ---------- Bisect ----------
+
+async function bisectState(repo) {
+    if (!await exists(await gitPath(repo, 'BISECT_START'))) return { active: false }
+    const { stdout } = await run(repo, ['for-each-ref', '--format=%(refname)%09%(objectname)', 'refs/bisect'])
+    let bad = null
+    const good = []
+    const skip = []
+    for (const line of stdout.split('\n')) {
+        const [ref, hash] = line.split('\t')
+        if (!ref) continue
+        if (ref === 'refs/bisect/bad') bad = hash
+        else if (ref.startsWith('refs/bisect/good-')) good.push(hash)
+        else if (ref.startsWith('refs/bisect/skip-')) skip.push(hash)
+    }
+    return { active: true, bad, good, skip }
+}
+
+// Interpreta la salida de git bisect: pasos que quedan o el commit culpable.
+function parseBisectOutput(out) {
+    const culprit = /^([0-9a-f]{40}) is the first bad commit/m.exec(out)
+    if (culprit) return { done: true, culprit: culprit[1] }
+    const left = /Bisecting: (\d+) revisions? left to test after this \(roughly (\d+) steps?\)/.exec(out)
+    if (left) return { done: false, left: +left[1], steps: +left[2] }
+    return { done: false }
+}
+
+async function bisectStart(repo, { bad, good }) {
+    await run(repo, ['bisect', 'start'])
+    let out = ''
+    if (bad) out = (await run(repo, ['bisect', 'bad', bad])).stdout
+    if (good) out = (await run(repo, ['bisect', 'good', good])).stdout
+    return parseBisectOutput(out)
+}
+
+async function bisectMark(repo, { verdict, hash }) {
+    if (!['good', 'bad', 'skip'].includes(verdict)) throw new Error('Marca de bisect no válida')
+    const r = await run(repo, ['bisect', verdict, ...(hash ? [hash] : [])])
+    return parseBisectOutput(r.stdout)
+}
+
+const bisectReset = (repo) => run(repo, ['bisect', 'reset'])
+
+// ---------- .gitignore ----------
+
+async function ignorePattern(repo, pattern) {
+    const p = String(pattern || '').trim()
+    if (!p || /[\r\n]/.test(p)) throw new Error('Patrón no válido')
+    const file = path.join(repo, '.gitignore')
+    let text = ''
+    try { text = await fs.readFile(file, 'utf8') } catch { /* no existe */ }
+    const lines = text.split(/\r?\n/).map((l) => l.trim())
+    if (lines.includes(p)) return { added: false }
+    const prefix = text && !text.endsWith('\n') ? '\n' : ''
+    await fs.writeFile(file, `${text}${prefix}${p}\n`, 'utf8')
+    return { added: true }
+}
+
+async function writeGitignore(repo, content) {
+    if (!content) return
+    const file = path.join(repo, '.gitignore')
+    if (await exists(file)) return
+    await fs.writeFile(file, content.endsWith('\n') ? content : `${content}\n`, 'utf8')
+}
+
+// Deja de seguir un archivo versionado (lo conserva en disco) y lo ignora.
+async function untrackAndIgnore(repo, file) {
+    await run(repo, ['rm', '--cached', '-r', '-q', '--', file])
+    return ignorePattern(repo, `/${file}`)
+}
+
+// ---------- Contenido de archivos (vista previa de imágenes) ----------
+
+const MAX_BLOB = 25 * 1024 * 1024
+
+// rev: hash/ref, ':' para el index, null para el directorio de trabajo.
+async function fileBase64(repo, rev, file) {
+    try {
+        if (rev === null || rev === undefined) {
+            const full = safePath(repo, file)
+            const st = await fs.stat(full)
+            if (st.size > MAX_BLOB) return { tooBig: true }
+            return { data: (await fs.readFile(full)).toString('base64') }
+        }
+        const spec = rev === ':' ? `:${file}` : `${rev}:${file}`
+        const size = await run(repo, ['cat-file', '-s', spec])
+        if (+size.stdout.trim() > MAX_BLOB) return { tooBig: true }
+        const buf = await new Promise((resolve, reject) => {
+            execFile('git', ['cat-file', 'blob', spec], { cwd: repo, env: baseEnv, encoding: 'buffer', maxBuffer: MAX_BLOB + 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)))
+        })
+        return { data: buf.toString('base64') }
+    } catch {
+        return { missing: true }
+    }
+}
+
+// ---------- Comparar commits / ramas ----------
+
+async function compareRefs(repo, { from, to }) {
+    const { stdout } = await run(repo, ['diff', '--name-status', '-z', '-M', from, to])
+    const files = []
+    const p = stdout.split('\0')
+    for (let i = 0; i < p.length; i++) {
+        if (!p[i]) continue
+        const code = p[i][0]
+        if (code === 'R' || code === 'C') {
+            const orig = p[++i]
+            files.push({ code, orig, path: p[++i] })
+        } else files.push({ code, path: p[++i] })
+    }
+    const count = async (range) => +(await run(repo, ['rev-list', '--count', range])).stdout.trim()
+    const [ahead, behind] = await Promise.all([count(`${from}..${to}`), count(`${to}..${from}`)])
+    return { from, to, files, ahead, behind }
+}
+
+// Commits de la rama actual que aún no están en su upstream.
+async function outgoing(repo) {
+    const r = await run(repo, ['rev-list', '@{upstream}..HEAD'], { okCodes: [0, 128] }).catch(() => null)
+    if (!r || r.code !== 0) return []
+    return r.stdout.split('\n').filter(Boolean)
+}
+
+// ---------- Parches ----------
+
+async function savePatch(repo, { hash, file }) {
+    const { stdout } = await run(repo, ['format-patch', '-1', '--stdout', hash])
+    await fs.writeFile(file, stdout, 'utf8')
+    return file
+}
+
+// Aplica un archivo .patch: con "am" si es un parche de commit (format-patch), si no con "apply".
+async function applyPatchFile(repo, file, { check = false } = {}) {
+    const text = await fs.readFile(file, 'utf8')
+    const isMail = /^From [0-9a-f]{40} /m.test(text)
+    if (check) {
+        await run(repo, ['apply', '--check', '-'], { input: text })
+        return { mail: isMail }
+    }
+    if (isMail) await run(repo, ['am', '--3way', '-'], { input: text })
+    else await run(repo, ['apply', '--3way', '-'], { input: text })
+    return { mail: isMail }
+}
+
+// ---------- Limpieza de archivos sin seguimiento ----------
+
+async function cleanPreview(repo, { ignored = false, dirs = true } = {}) {
+    const args = ['clean', '-n']
+    if (dirs) args.push('-d')
+    if (ignored) args.push('-x')
+    const { stdout } = await run(repo, args)
+    return stdout.split('\n').filter(Boolean).map((l) => l.replace(/^Would remove /, ''))
+}
+
+async function cleanFiles(repo, { ignored = false, dirs = true, files } = {}) {
+    const args = ['clean', '-f', '-q']
+    if (dirs) args.push('-d')
+    if (ignored) args.push('-x')
+    if (files && files.length) args.push('--', ...files)
+    return run(repo, args)
+}
+
+// ---------- Remotos y tags ----------
+
+const renameRemote = (repo, { from, to }) => run(repo, ['remote', 'rename', from, to])
+const removeRemote = (repo, name) => run(repo, ['remote', 'remove', name])
+const setRemoteUrl = (repo, { name, url }) => run(repo, ['remote', 'set-url', name, url])
+const pushTag = (repo, { remote, name }, onProgress) => runStreaming(repo, ['push', '--progress', remote, `refs/tags/${name}`], onProgress)
+const pushAllTags = (repo, remote, onProgress) => runStreaming(repo, ['push', '--progress', remote, '--tags'], onProgress)
+const deleteRemoteTag = (repo, { remote, name }) => runStreaming(repo, ['push', remote, '--delete', `refs/tags/${name}`])
+
+// ---------- Exportar ----------
+
+const archive = (repo, { hash, file }) => run(repo, ['archive', '--format=zip', '-o', file, hash])
+
+// ---------- Archivos del repositorio ----------
+
+async function listFiles(repo) {
+    const { stdout } = await run(repo, ['ls-files', '-z'])
+    return stdout.split('\0').filter(Boolean)
+}
+
+// ---------- Servicios de alojamiento (GitHub, GitLab, Bitbucket…) ----------
+
+// Convierte la URL de un remoto en { host, path, web } para abrirlo en el navegador.
+function parseRemoteUrl(url) {
+    if (!url) return null
+    let host
+    let p
+    let m = /^[\w.-]+@([^:/]+):(.+)$/.exec(url) // git@github.com:usuario/repo.git
+    if (m) { host = m[1]; p = m[2] } else {
+        m = /^(?:https?|ssh|git):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(url)
+        if (!m) return null
+        host = m[1]
+        p = m[2]
+    }
+    p = p.replace(/\.git\/?$/, '').replace(/\/+$/, '')
+    if (host === 'ssh.dev.azure.com') {
+        const [, org, project, repoName] = /^v3\/([^/]+)\/([^/]+)\/(.+)$/.exec(p) || []
+        if (org) return { host: 'dev.azure.com', kind: 'azure', path: `${org}/${project}/_git/${repoName}`, web: `https://dev.azure.com/${org}/${project}/_git/${repoName}` }
+    }
+    const kind = /github/.test(host) ? 'github' : /gitlab/.test(host) ? 'gitlab' : /bitbucket/.test(host) ? 'bitbucket' : /azure|visualstudio/.test(host) ? 'azure' : 'other'
+    return { host, kind, path: p, web: `https://${host}/${p}` }
+}
+
+// URL para crear un pull/merge request de `branch` en el servicio del remoto.
+function newPullRequestUrl(info, branch) {
+    const b = encodeURIComponent(branch)
+    switch (info.kind) {
+    case 'github': return `${info.web}/compare/${b}?expand=1`
+    case 'gitlab': return `${info.web}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${b}`
+    case 'bitbucket': return `${info.web}/pull-requests/new?source=${b}`
+    case 'azure': return `${info.web}/pullrequestcreate?sourceRef=${b}`
+    default: return null
+    }
+}
+
+async function forgeInfo(repo) {
+    const rem = await remotes(repo)
+    const origin = rem.find((r) => r.name === 'origin') || rem[0]
+    const info = origin ? parseRemoteUrl(origin.url) : null
+    if (!info) return { kind: 'none' }
+    const out = { ...info, remote: origin.name, cli: null, installed: false, authed: false }
+    const bin = { github: 'gh', gitlab: 'glab' }[info.kind]
+    if (!bin) return out
+    out.cli = bin
+    try { await run(repo, ['--version'], { bin }) } catch { return out }
+    out.installed = true
+    const auth = await run(repo, ['auth', 'status', ...(bin === 'glab' ? ['--hostname', info.host] : [])], { bin, okCodes: [0, 1] }).catch(() => ({ code: 1 }))
+    out.authed = auth.code === 0
+    return out
+}
+
+// PRs de GitHub o MRs de GitLab con la misma forma.
+async function forgePrList(repo) {
+    const f = await forgeInfo(repo)
+    if (f.cli === 'gh') return ghPrList(repo)
+    if (f.cli === 'glab') {
+        const { stdout } = await run(repo, ['mr', 'list', '--per-page', '50', '--output', 'json'], { bin: 'glab' })
+        return JSON.parse(stdout || '[]').map((m) => ({
+            number: m.iid, title: m.title, headRefName: m.source_branch, baseRefName: m.target_branch,
+            author: { login: m.author ? m.author.username : '' }, isDraft: !!(m.draft || m.work_in_progress),
+            url: m.web_url, updatedAt: m.updated_at, reviewDecision: null,
+        }))
+    }
+    return []
+}
+
+async function forgePrCheckout(repo, number) {
+    const f = await forgeInfo(repo)
+    if (f.cli === 'glab') return run(repo, ['mr', 'checkout', String(number)], { bin: 'glab' })
+    return ghPrCheckout(repo, number)
+}
+
+// Abre el formulario del PR/MR en el navegador. Sin CLI, construye la URL directamente.
+async function forgePrCreateUrl(repo, branch) {
+    const f = await forgeInfo(repo)
+    if (f.kind === 'none') throw new Error('El repositorio no tiene remotos.')
+    const url = newPullRequestUrl(f, branch)
+    if (!url) throw new Error(`No sé crear pull requests en ${f.host}.`)
+    return url
+}
+
 module.exports = {
     GitError, run, version, repoRoot, snapshot, status, refs, log, stashes, remotes, headInfo,
     commitDetails, diffFile, stage, stageAll, unstage, unstageAll, discard, applyPatch, lastCommitMessage, commit,
@@ -883,4 +1195,8 @@ module.exports = {
     conflictInfo, resolveWithContent, resolveWithSide, flowConfig, flowInit, flowStart, flowFinish,
     fileLog, blame, rebaseCommits, interactiveRebase, resetKeep, resetSoft, branchAt, forceDeleteBranch,
     submodules, submoduleUpdate, repoSummary, pullFfOnly, worktrees, worktreeAdd, worktreeRemove, worktreePrune, lfsInfo, lfsInstall, lfsTrack, lfsUntrack, lfsPull, getProfile, setProfile, ghAvailable, ghPrList, ghPrCheckout, ghPrCreateWeb, ghRepoView,
+    reflog, getSigning, setSigning, signatureStatus, bisectState, bisectStart, bisectMark, bisectReset, parseBisectOutput,
+    ignorePattern, writeGitignore, untrackAndIgnore, fileBase64, compareRefs, outgoing, savePatch, applyPatchFile,
+    cleanPreview, cleanFiles, renameRemote, removeRemote, setRemoteUrl, pushTag, pushAllTags, deleteRemoteTag, archive, listFiles,
+    parseRemoteUrl, newPullRequestUrl, forgeInfo, forgePrList, forgePrCheckout, forgePrCreateUrl,
 }
