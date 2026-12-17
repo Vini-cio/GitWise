@@ -951,18 +951,27 @@ function parseBisectOutput(out) {
     return { done: false }
 }
 
+// El texto de git bisect cambia entre versiones (y entre stdout y stderr): si no dice
+// cuántos pasos quedan ni el culpable, lo confirmamos en el log del bisect.
+async function bisectResult(repo, r) {
+    const parsed = parseBisectOutput(`${r.stdout}\n${r.stderr}`)
+    if (parsed.done || parsed.left !== undefined) return parsed
+    const log = await run(repo, ['bisect', 'log'], { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
+    const m = /^# first bad commit: \[([0-9a-f]{40})\]/m.exec(log.stdout)
+    return m ? { done: true, culprit: m[1] } : parsed
+}
+
 async function bisectStart(repo, { bad, good }) {
     await run(repo, ['bisect', 'start'])
-    let out = ''
-    if (bad) out = (await run(repo, ['bisect', 'bad', bad])).stdout
-    if (good) out = (await run(repo, ['bisect', 'good', good])).stdout
-    return parseBisectOutput(out)
+    let r = { stdout: '', stderr: '' }
+    if (bad) r = await run(repo, ['bisect', 'bad', bad])
+    if (good) r = await run(repo, ['bisect', 'good', good])
+    return bisectResult(repo, r)
 }
 
 async function bisectMark(repo, { verdict, hash }) {
     if (!['good', 'bad', 'skip'].includes(verdict)) throw new Error('Marca de bisect no válida')
-    const r = await run(repo, ['bisect', verdict, ...(hash ? [hash] : [])])
-    return parseBisectOutput(r.stdout)
+    return bisectResult(repo, await run(repo, ['bisect', verdict, ...(hash ? [hash] : [])]))
 }
 
 const bisectReset = (repo) => run(repo, ['bisect', 'reset'])
