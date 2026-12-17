@@ -92,10 +92,14 @@ test('bisect encuentra el primer commit malo', async () => {
     const state = await git.bisectState(repo)
     assert.equal(state.active, true)
     assert.equal(state.good.length, 1)
+    const trace = [JSON.stringify(r)]
     for (let guard = 0; !r.done && guard < 10; guard++) {
-        r = await git.bisectMark(repo, { verdict: read(repo, 'app.txt').startsWith('bug') ? 'bad' : 'good' })
+        const verdict = read(repo, 'app.txt').startsWith('bug') ? 'bad' : 'good'
+        r = await git.bisectMark(repo, { verdict })
+        trace.push(`${verdict} -> ${JSON.stringify(r)}`)
     }
-    assert.equal(r.culprit, hashes[4])
+    // Si falla, la traza y el log del bisect ayudan a ver qué cambió en la salida de git.
+    assert.equal(r.culprit, hashes[4], `${trace.join('\n')}\n${sh(repo, 'bisect', 'log')}`)
     await git.bisectReset(repo)
     assert.equal((await git.bisectState(repo)).active, false)
     assert.equal((await git.headInfo(repo)).branch, 'main')
