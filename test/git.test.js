@@ -113,6 +113,7 @@ test('parseBisectOutput', () => {
     assert.deepEqual(git.parseBisectOutput('Bisecting: 3 revisions left to test after this (roughly 2 steps)\n[abc] x'), { done: false, left: 3, steps: 2 })
     const h = 'a'.repeat(40)
     assert.deepEqual(git.parseBisectOutput(`${h} is the first bad commit\ncommit ${h}`), { done: true, culprit: h })
+    assert.deepEqual(git.parseBisectOutput(`${h} is the first 'bad' commit\ncommit ${h}`), { done: true, culprit: h })
     assert.deepEqual(git.parseBisectOutput('algo que no reconoce'), { done: false })
 })
 

@@ -943,8 +943,9 @@ async function bisectState(repo) {
 }
 
 // Interpreta la salida de git bisect: pasos que quedan o el commit culpable.
+// git 2.56 escribe "first 'bad' commit"; las versiones anteriores, "first bad commit".
 function parseBisectOutput(out) {
-    const culprit = /^([0-9a-f]{40}) is the first bad commit/m.exec(out)
+    const culprit = /^([0-9a-f]{40}) is the first '?bad'? commit/m.exec(out)
     if (culprit) return { done: true, culprit: culprit[1] }
     const left = /Bisecting: (\d+) revisions? left to test after this \(roughly (\d+) steps?\)/.exec(out)
     if (left) return { done: false, left: +left[1], steps: +left[2] }
@@ -957,7 +958,7 @@ async function bisectResult(repo, r) {
     const parsed = parseBisectOutput(`${r.stdout}\n${r.stderr}`)
     if (parsed.done || parsed.left !== undefined) return parsed
     const log = await run(repo, ['bisect', 'log'], { okCodes: [0, 1] }).catch(() => ({ stdout: '' }))
-    const m = /^# first bad commit: \[([0-9a-f]{40})\]/m.exec(log.stdout)
+    const m = /^# first '?bad'? commit: \[([0-9a-f]{40})\]/m.exec(log.stdout)
     return m ? { done: true, culprit: m[1] } : parsed
 }
 
