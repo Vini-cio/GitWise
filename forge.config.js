@@ -4,12 +4,18 @@ const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 module.exports = {
   packagerConfig: {
     asar: true,
+    // Sin extensión: forge usa icon.icns en macOS e icon.ico en Windows.
+    icon: 'build/icons/icon',
+    // Lo que solo hace falta para desarrollar no entra en la app.
+    ignore: [/^\/(test|docs|build|out)(\/|$)/, /^\/\.github(\/|$)/, /^\/eslint\.config\.js$/],
   },
   rebuildConfig: {},
   makers: [
     {
       name: '@electron-forge/maker-squirrel',
-      config: {},
+      config: {
+        setupIcon: 'build/icons/icon.ico',
+      },
     },
     {
       name: '@electron-forge/maker-zip',
@@ -17,7 +23,12 @@ module.exports = {
     },
     {
       name: '@electron-forge/maker-deb',
-      config: {},
+      config: {
+        options: {
+          icon: 'build/icons/icon.png',
+          categories: ['Development'],
+        },
+      },
     },
     // El maker de RPM (electron-installer-redhat) no es compatible con rpmbuild >= 4.19
     // (Ubuntu 24.04 / Fedora recientes). En Linux se distribuyen .deb y .zip portable.

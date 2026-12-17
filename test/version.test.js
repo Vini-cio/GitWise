@@ -1,0 +1,15 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { isNewer } = require('../app/version')
+
+test('isNewer compara versiones', () => {
+    assert.equal(isNewer('1.1.0', '1.0.0'), true)
+    assert.equal(isNewer('1.10.0', '1.9.3'), true)
+    assert.equal(isNewer('v2.0.0', '1.99.99'), true)
+    assert.equal(isNewer('1.0.0', '1.0.0'), false)
+    assert.equal(isNewer('1.0.0', '1.0.1'), false)
+    assert.equal(isNewer('1.1.0-beta.1', '1.1.0'), false)
+    assert.equal(isNewer('1.1.0', '1.1.0-beta.1'), true)
+    assert.equal(isNewer('1.1.0-beta.2', '1.1.0-beta.1'), true)
+    assert.equal(isNewer('', '1.0.0'), false)
+})

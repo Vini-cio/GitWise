@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://www.gravatar.com https://avatars.githubusercontent.com">
     <title>GitWise</title>
     <link rel="stylesheet" href="../styles.css">
 </head>
@@ -88,6 +88,7 @@
                     <button class="tb-btn" data-action="fetch" title="Traer cambios de todos los remotos"><i data-icon="fetch" data-size="18"></i><span>Fetch</span></button>
                     <button class="tb-btn" data-action="pull" title="Pull · clic derecho para elegir merge o rebase"><i data-icon="pull" data-size="18"></i><span>Pull</span><b id="behind-count" class="count"></b></button>
                     <button class="tb-btn" data-action="push" title="Push"><i data-icon="push" data-size="18"></i><span>Push</span><b id="ahead-count" class="count"></b></button>
+                    <button class="tb-btn" data-action="sync" title="Sincronizar: pull y después push"><i data-icon="sync" data-size="18"></i><span>Sync</span></button>
                 </div>
                 <div class="tb-group">
                     <button class="tb-btn" data-action="branch" title="Nueva rama"><i data-icon="branch" data-size="18"></i><span>Rama</span></button>
@@ -177,6 +178,7 @@
     <script src="../renderer/lfs.js"></script>
     <script src="../renderer/worktrees.js"></script>
     <script src="../renderer/workspaces.js"></script>
+    <script src="../renderer/tools.js"></script>
     <script src="../renderer/app.js"></script>
 </body>
 

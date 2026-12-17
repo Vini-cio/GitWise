@@ -1,7 +1,10 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron')
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, net } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs/promises')
+const fsSync = require('node:fs')
+const crypto = require('node:crypto')
 const git = require('./git')
+const { isNewer } = require('./version')
 
 if (require('electron-squirrel-startup')) app.quit() // atajos del instalador de Windows
 
@@ -34,6 +37,64 @@ async function removeRecent(repo) {
     buildMenu()
 }
 
+// ---------- Vigilar cambios en el repositorio abierto ----------
+
+let watcher = null
+let watchTimer = null
+
+// Ignora lo que cambia constantemente sin afectar a lo que muestra la app.
+function ignoredChange(rel) {
+    if (!rel) return false
+    const parts = rel.split(/[\\/]/)
+    if (parts.includes('node_modules')) return true
+    if (parts[0] === '.git') {
+        if (parts[1] === 'objects' || parts[1] === 'logs' || rel.endsWith('.lock')) return true
+        return false
+    }
+    return false
+}
+
+function watchRepo(repo) {
+    if (watcher) { watcher.close(); watcher = null }
+    if (!repo) return false
+    try {
+        watcher = fsSync.watch(repo, { recursive: true }, (_type, file) => {
+            if (ignoredChange(file ? String(file) : '')) return
+            clearTimeout(watchTimer)
+            watchTimer = setTimeout(() => { if (win) win.webContents.send('repo-changed', repo) }, 400)
+        })
+        watcher.on('error', () => { if (watcher) watcher.close(); watcher = null })
+        return true
+    } catch {
+        watcher = null
+        return false
+    }
+}
+
+// ---------- Avatares ----------
+
+// Gravatar usa el MD5 del email; las direcciones noreply de GitHub llevan el id del usuario.
+function avatarUrl(email) {
+    const e = String(email || '').trim().toLowerCase()
+    if (!e) return null
+    const gh = /^(\d+)\+[^@]+@users\.noreply\.github\.com$/.exec(e)
+    if (gh) return `https://avatars.githubusercontent.com/u/${gh[1]}?s=64`
+    return `https://www.gravatar.com/avatar/${crypto.createHash('md5').update(e).digest('hex')}?s=64&d=404`
+}
+
+// ---------- Actualizaciones ----------
+
+const RELEASES_API = 'https://api.github.com/repos/Vini-cio/GitWise/releases/latest'
+
+async function checkUpdate() {
+    const res = await net.fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'GitWise' } })
+    if (res.status === 404) return { current: app.getVersion(), latest: null, newer: false }
+    if (!res.ok) throw new Error(`GitHub respondió ${res.status}`)
+    const rel = await res.json()
+    const latest = String(rel.tag_name || '').replace(/^v/, '')
+    return { current: app.getVersion(), latest, newer: isNewer(latest, app.getVersion()), url: rel.html_url, notes: rel.body || '' }
+}
+
 // ---------- Ventana ----------
 
 function createWindow() {
@@ -56,7 +117,7 @@ function createWindow() {
     })
     win.loadFile(path.join(__dirname, 'views', 'index.html'))
     win.on('focus', () => win.webContents.send('window-focus'))
-    win.on('closed', () => { win = null })
+    win.on('closed', () => { win = null; watchRepo(null) })
 
     // Los enlaces externos se abren en el navegador, nunca dentro de la app.
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -113,8 +174,19 @@ async function buildMenu() {
                 { label: 'Pull requests de GitHub', click: () => send('prs') },
                 { label: 'Actualizar submódulos', click: () => send('submodules-update') },
                 { label: 'Nuevo worktree…', click: () => send('worktree-new') },
+                { type: 'separator' },
+                { label: 'Sincronizar (pull + push)', click: () => send('sync') },
+                { label: 'Reflog (estados anteriores de HEAD)…', click: () => send('reflog') },
+                { label: 'Comparar ramas o commits…', click: () => send('compare') },
+                { label: 'Bisect: buscar el commit que introdujo un fallo…', click: () => send('bisect') },
+                { label: 'Limpiar archivos sin seguimiento…', click: () => send('clean') },
+                { label: 'Aplicar parche…', click: () => send('apply-patch') },
+                { label: 'Gestionar remotos…', click: () => send('remotes') },
+                { label: 'Publicar todos los tags', click: () => send('push-tags') },
+                { label: 'Editar .gitignore', click: () => send('edit-gitignore') },
+                { type: 'separator' },
                 { label: 'Git LFS…', click: () => send('lfs') },
-                { label: 'Perfil de git (nombre y email)…', click: () => send('profile') },
+                { label: 'Perfil de git (nombre, email y firma)…', click: () => send('profile') },
                 { label: 'Abrir en Finder / Explorador', click: () => send('reveal') },
                 { label: 'Abrir terminal aquí', click: () => send('terminal') },
             ],
@@ -138,6 +210,8 @@ async function buildMenu() {
                 { label: 'Buscar commits', accelerator: 'CmdOrCtrl+F', click: () => send('search') },
                 { label: 'Cambiar tema claro/oscuro', click: () => send('theme') },
                 { label: 'Preferencias…', accelerator: 'CmdOrCtrl+,', click: () => send('settings') },
+                { label: 'Buscar archivo…', accelerator: 'CmdOrCtrl+P', click: () => send('find-file') },
+                { label: 'Buscar actualizaciones…', click: () => send('check-update') },
                 { type: 'separator' },
                 { role: 'reload', label: 'Recargar interfaz', accelerator: 'CmdOrCtrl+Shift+R' },
                 { role: 'toggleDevTools', label: 'Herramientas de desarrollo' },
@@ -201,6 +275,18 @@ function registerIpc() {
         menu.popup({ window: win, callback: () => setTimeout(() => resolve(chosen), 0) })
     }))
     handle('app:reveal', (_e, p) => shell.openPath(path.normalize(p)))
+    handle('app:save-file', async (_e, { title, defaultPath, filters }) => {
+        const r = await dialog.showSaveDialog(win, { title, defaultPath, filters })
+        return r.canceled ? null : r.filePath
+    })
+    handle('app:pick-file', async (_e, { title, filters }) => {
+        const r = await dialog.showOpenDialog(win, { title, filters, properties: ['openFile'] })
+        return r.canceled ? null : r.filePaths[0]
+    })
+    handle('app:watch', (_e, repo) => watchRepo(repo))
+    handle('app:avatar-urls', (_e, emails) => Object.fromEntries((emails || []).slice(0, 5000).map((e) => [e, avatarUrl(e)])))
+    handle('app:check-update', () => checkUpdate())
+    handle('app:version', () => app.getVersion())
     handle('app:open-external', (_e, url) => {
         if (/^https?:\/\//.test(url)) return shell.openExternal(url)
     })
@@ -233,8 +319,9 @@ function registerIpc() {
         await addRecent(root)
         return root
     })
-    handle('repo:init', async (_e, { dir, branch }) => {
+    handle('repo:init', async (_e, { dir, branch, gitignore }) => {
         const root = await git.init(dir, { branch })
+        await git.writeGitignore(root, gitignore)
         await addRecent(root)
         return root
     })
@@ -326,6 +413,41 @@ function registerIpc() {
     handle('repo:gh-pr-checkout', (_e, repo, n) => git.ghPrCheckout(repo, n))
     handle('repo:gh-pr-create', (_e, repo) => git.ghPrCreateWeb(repo))
     handle('repo:gh-repo-web', (_e, repo) => git.ghRepoView(repo))
+
+    // Reflog, firma, bisect, .gitignore, comparar, parches, limpieza, remotos, exportar
+    handle('repo:reflog', (_e, repo) => git.reflog(repo))
+    handle('repo:get-signing', (_e, repo) => git.getSigning(repo))
+    handle('repo:set-signing', (_e, repo, opts) => git.setSigning(repo, opts))
+    handle('repo:signature', (_e, repo, hash) => git.signatureStatus(repo, hash))
+    handle('repo:bisect-start', (_e, repo, opts) => git.bisectStart(repo, opts))
+    handle('repo:bisect-mark', (_e, repo, opts) => git.bisectMark(repo, opts))
+    handle('repo:bisect-reset', (_e, repo) => git.bisectReset(repo))
+    handle('repo:ignore', (_e, repo, pattern) => git.ignorePattern(repo, pattern))
+    handle('repo:untrack-ignore', (_e, repo, file) => git.untrackAndIgnore(repo, file))
+    handle('repo:file-base64', (_e, repo, rev, file) => git.fileBase64(repo, rev, file))
+    handle('repo:compare', (_e, repo, opts) => git.compareRefs(repo, opts))
+    handle('repo:save-patch', (_e, repo, opts) => git.savePatch(repo, opts))
+    handle('repo:apply-patch-file', (_e, repo, file, opts) => git.applyPatchFile(repo, file, opts))
+    handle('repo:clean-preview', (_e, repo, opts) => git.cleanPreview(repo, opts))
+    handle('repo:clean', (_e, repo, opts) => git.cleanFiles(repo, opts))
+    handle('repo:rename-remote', (_e, repo, opts) => git.renameRemote(repo, opts))
+    handle('repo:remove-remote', (_e, repo, name) => git.removeRemote(repo, name))
+    handle('repo:set-remote-url', (_e, repo, opts) => git.setRemoteUrl(repo, opts))
+    handle('repo:push-tag', (e, repo, opts) => git.pushTag(repo, opts, progress(e)))
+    handle('repo:push-tags', (e, repo, remote) => git.pushAllTags(repo, remote, progress(e)))
+    handle('repo:delete-remote-tag', (_e, repo, opts) => git.deleteRemoteTag(repo, opts))
+    handle('repo:archive', (_e, repo, opts) => git.archive(repo, opts))
+    handle('repo:list-files', (_e, repo) => git.listFiles(repo))
+    handle('repo:forge', (_e, repo) => git.forgeInfo(repo))
+    handle('repo:forge-prs', (_e, repo) => git.forgePrList(repo))
+    handle('repo:forge-pr-checkout', (_e, repo, n) => git.forgePrCheckout(repo, n))
+    handle('repo:forge-pr-url', (_e, repo, branch) => git.forgePrCreateUrl(repo, branch))
+    handle('repo:read-text', async (_e, repo, file) => {
+        try { return await fs.readFile(path.join(repo, file), 'utf8') } catch { return '' }
+    })
+    handle('repo:write-gitignore', async (_e, repo, content) => {
+        await fs.writeFile(path.join(repo, '.gitignore'), content, 'utf8')
+    })
 
     // Git flow
     handle('flow:config', (_e, repo) => git.flowConfig(repo))

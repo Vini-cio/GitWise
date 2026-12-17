@@ -20,8 +20,16 @@ function fuzzyScore(query, text) {
     return score
 }
 
-async function paletteItems(mode) {
+async function paletteItems(mode, files) {
     const items = []
+    if (mode === 'files') {
+        for (const f of files || []) {
+            const parts = f.split('/')
+            const name = parts.pop()
+            items.push({ group: 'Archivos', label: name, detail: parts.join('/'), icon: 'file', hint: 'historial', run: () => showFileHistory(f) })
+        }
+        return items
+    }
     const inRepo = !!S.repo && !!S.snap
     if (mode !== 'branches') {
         const a = (label, iconName, run, extra = {}) => items.push({ group: 'Acciones', label, icon: iconName, run, ...extra })
@@ -43,8 +51,19 @@ async function paletteItems(mode) {
             a('Git Flow: iniciar release…', 'flow', () => ACTIONS['flow-start']('release'))
             a('Git Flow: iniciar hotfix…', 'flow', () => ACTIONS['flow-start']('hotfix'))
             a('Git Flow: finalizar rama…', 'flow', () => ACTIONS['flow-finish']())
-            a('Pull requests de GitHub', 'pr', () => ACTIONS.prs())
-            a('Crear pull request en GitHub', 'github', () => ACTIONS['pr-create']())
+            a('Pull / merge requests', 'pr', () => ACTIONS.prs())
+            a('Crear pull request', 'pr', () => ACTIONS['pr-create']())
+            a('Abrir el repositorio en el navegador', 'external', () => ACTIONS['open-web']())
+            a('Sincronizar (pull + push)', 'fetch', () => ACTIONS.sync())
+            a('Reflog: estados anteriores de HEAD', 'history', () => ACTIONS.reflog())
+            a('Comparar ramas o commits…', 'split', () => ACTIONS.compare())
+            a('Bisect: buscar el commit que introdujo un fallo…', 'search', () => ACTIONS.bisect())
+            a('Buscar archivo…', 'file', () => ACTIONS['find-file'](), { hint: '⌘P' })
+            a('Limpiar archivos sin seguimiento…', 'trash', () => ACTIONS.clean())
+            a('Aplicar parche…', 'file', () => ACTIONS['apply-patch']())
+            a('Gestionar remotos…', 'cloud', () => ACTIONS.remotes())
+            a('Publicar todos los tags', 'tag', () => ACTIONS['push-tags']())
+            a('Editar .gitignore', 'file', () => ACTIONS['edit-gitignore']())
             a('Actualizar submódulos', 'layers', () => ACTIONS['submodules-update']())
             a('Añadir este repositorio a un espacio de trabajo…', 'workspace', () => ACTIONS['workspace-add']())
             a('Nuevo worktree…', 'worktree', () => ACTIONS['worktree-new']())
@@ -60,6 +79,7 @@ async function paletteItems(mode) {
         a('Perfil de git (nombre y email)…', 'user', () => ACTIONS.profile())
         a('Preferencias…', 'settings', () => ACTIONS.settings(), { hint: '⌘,' })
         a('Cambiar tema claro/oscuro', 'moon', () => ACTIONS.theme())
+        a('Buscar actualizaciones', 'download', () => ACTIONS['check-update']())
     }
     if (inRepo) {
         for (const b of S.snap.refs.local) {
@@ -81,11 +101,11 @@ async function paletteItems(mode) {
     return items
 }
 
-async function openPalette(mode) {
+async function openPalette(mode, files) {
     if ($('.palette')) return
-    const all = await paletteItems(mode)
+    const all = await paletteItems(mode, files)
     const input = h('input.palette-input', {
-        placeholder: mode === 'branches' ? 'Cambiar a la rama…' : 'Escribe una acción, rama o repositorio…',
+        placeholder: mode === 'branches' ? 'Cambiar a la rama…' : mode === 'files' ? 'Buscar archivo del repositorio…' : 'Escribe una acción, rama o repositorio…',
         spellcheck: false,
     })
     const listEl = h('div.palette-list')

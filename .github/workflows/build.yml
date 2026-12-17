@@ -40,12 +40,11 @@ jobs:
         shell: bash
         run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
 
-      - name: Comprobar sintaxis
-        shell: bash
-        run: |
-          for f in app/*.js app/renderer/*.js; do
-            node --check "$f"
-          done
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
 
       - name: Generar instaladores
         run: npm run make

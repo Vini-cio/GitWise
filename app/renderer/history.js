@@ -44,7 +44,7 @@ async function showFileHistory(file) {
 
     entries.forEach((e, i) => {
         const row = h('div.hist-row', { onclick: () => select(e, row) },
-            h('span.avatar', { text: initials(e.author), style: { background: avatarColor(e.email) } }),
+            avatarEl(e.author, e.email),
             h('div.hist-main', {},
                 h('div.hist-subject', { text: e.subject }),
                 h('div.hist-meta', {},
@@ -63,6 +63,7 @@ async function showFileHistory(file) {
                 h('button.icon-btn', { title: 'Cerrar (Esc)', html: iconSvg('x', 16), onclick: closeCenter }))),
         h('div.hist-body', {}, list, diffBox))
     if (!entries.length) list.append(h('div.empty-state', { text: 'Este archivo no tiene historial todavía.' }))
+    hydrateAvatars(list)
 }
 
 async function showBlame(file, rev) {
