@@ -1,6 +1,6 @@
 # GitWise
 
-Cliente git visual, libre y gratuito, inspirado en GitKraken y SmartGit. Sirve para gestionar repositorios, ver el historial como grafo, preparar cambios, resolver conflictos y trabajar con Git Flow sin tocar la terminal.
+Cliente git visual, gratuito y de código abierto (licencia MIT), inspirado en GitKraken y SmartGit. Sirve para gestionar repositorios, ver el historial como grafo, preparar cambios, resolver conflictos y trabajar con Git Flow sin tocar la terminal.
 
 ![GitWise: grafo de commits, ramas y cambios pendientes](docs/screenshots/repo-oscuro.png)
 
@@ -105,3 +105,7 @@ app/
 build/             iconos y script para generar el .ico
 test/              tests con node:test
 ```
+
+## Licencia
+
+[MIT](LICENSE): puedes usar, copiar, modificar y distribuir GitWise libremente, también con fines comerciales, siempre que mantengas el aviso de copyright.
